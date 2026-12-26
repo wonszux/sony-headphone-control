@@ -1,8 +1,54 @@
-# Headphone Control
-
-A native Windows 11 companion app for **Sony WH-1000XM6** headphones.
+<div align="center">
+  <img src="assets/logo.png" alt="Headphone Control logo" width="120" height="120" />
+  <h1>Headphone Control</h1>
+  <p>A native Windows 11 companion app for <strong>Sony WH-1000XM6</strong> headphones.</p>
+  <p>
+    <a href="https://github.com/wonszux/xm6-drivers-gpui/releases/latest">
+      <img src="https://img.shields.io/github/v/release/wonszux/xm6-drivers-gpui?style=flat-square&logo=github" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/wonszux/xm6-drivers-gpui/actions/workflows/windows.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/wonszux/xm6-drivers-gpui/windows.yml?style=flat-square&label=Windows%20CI" alt="Windows CI" />
+    </a>
+    <img src="https://img.shields.io/badge/Windows%2011-x64%20%7C%20ARM64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11 x64 | ARM64" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License" />
+    </a>
+  </p>
+</div>
 
 Built with a single-process hybrid architecture: a **Rust native core (`xm6_core.dll`)** owning Bluetooth Classic RFCOMM, Sony MDR V2 protocol state, reconnection, tray icon rendering, and Win32 shell geometry, paired with a **C# / .NET 10 / WinUI 3** frontend styled with Fluent Design, Mica, and Acrylic.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="68%">
+      <img src="assets/screenshots/overview.png" alt="Headphone Control — Overview" />
+      <br /><sub><strong>Overview</strong> — ANC / Ambient Sound, Speak-to-Chat, DSEE Extreme &amp; playback controls</sub>
+    </td>
+    <td align="center" width="32%">
+      <img src="assets/screenshots/flyout.png" alt="Headphone Control — Quick Settings tray flyout" />
+      <br /><sub><strong>Quick Settings Flyout</strong> — Acrylic taskbar popup</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/sound.png" alt="Headphone Control — Sound & 10-band Equalizer" />
+      <br /><sub><strong>Sound</strong> — 10-band Equalizer (31 Hz–16 kHz, ±6 dB) &amp; listening effects</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/settings.png" alt="Headphone Control — Settings" />
+      <br /><sub><strong>Settings</strong> — Tray behavior, theme, global hotkeys &amp; battery alerts</sub>
+    </td>
+  </tr>
+</table>
+
+## Download
+
+Grab the latest per-user installer (`*-setup.exe`) or portable archive (`*.zip`) for **Windows 11 x64 / ARM64** from the [**Releases**](https://github.com/wonszux/xm6-drivers-gpui/releases/latest) page. No separate .NET or Windows App Runtime installation is required.
 
 ## Features
 
