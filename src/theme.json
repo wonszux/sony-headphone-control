@@ -1,0 +1,67 @@
+{
+  "name": "Headphone Control",
+  "themes": [
+    {
+      "name": "Headphone Control Dark",
+      "mode": "dark",
+      "font.size": 15,
+      "colors": {
+        "background": "#15161b",
+        "foreground": "#ebecf2",
+        "border": "#2d303a",
+        "muted.background": "#242631",
+        "muted.foreground": "#a7adbc",
+        "accent.background": "#2b3046",
+        "accent.foreground": "#c5cfff",
+        "ring": "#a8b7ff",
+        "primary.background": "#a8b7ff",
+        "primary.hover.background": "#bac7ff",
+        "primary.active.background": "#96a6f1",
+        "primary.foreground": "#161b32",
+        "secondary.background": "#252832",
+        "secondary.hover.background": "#303441",
+        "secondary.active.background": "#3c4152",
+        "secondary.foreground": "#ebecf2",
+        "popover.background": "#21232d",
+        "popover.foreground": "#ebecf2",
+        "tab.active.background": "#343b56",
+        "tab.active.foreground": "#cbd4ff",
+        "tab_bar.background": "#242631",
+        "slider.thumb.background": "#c7d1ff",
+        "switch.background": "#393d4b",
+        "switch.thumb.background": "#dfe3f3"
+      }
+    },
+    {
+      "name": "Headphone Control Light",
+      "mode": "light",
+      "font.size": 15,
+      "colors": {
+        "background": "#f8f9fc",
+        "foreground": "#242838",
+        "border": "#d9dce6",
+        "muted.background": "#e9ebf4",
+        "muted.foreground": "#596176",
+        "accent.background": "#e5e9fb",
+        "accent.foreground": "#354caa",
+        "ring": "#495fc3",
+        "primary.background": "#495fc3",
+        "primary.hover.background": "#4055b2",
+        "primary.active.background": "#36499e",
+        "primary.foreground": "#ffffff",
+        "secondary.background": "#eff0f6",
+        "secondary.hover.background": "#e5e7f2",
+        "secondary.active.background": "#d8dced",
+        "secondary.foreground": "#242838",
+        "popover.background": "#ffffff",
+        "popover.foreground": "#242838",
+        "tab.active.background": "#dce4ff",
+        "tab.active.foreground": "#354caa",
+        "tab_bar.background": "#e9ebf4",
+        "slider.thumb.background": "#495fc3",
+        "switch.background": "#b7bfd1",
+        "switch.thumb.background": "#ffffff"
+      }
+    }
+  ]
+}
