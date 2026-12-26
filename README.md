@@ -1,8 +1,54 @@
-# Headphone Control
-
-A native Windows 11 companion app for **Sony WH-1000XM6** headphones.
+<div align="center">
+  <img src="assets/logo.png" alt="Headphone Control logo" width="120" height="120" />
+  <h1>Headphone Control</h1>
+  <p>A native Windows 11 companion app for <strong>Sony WH-1000XM6</strong> headphones.</p>
+  <p>
+    <a href="https://github.com/wonszux/xm6-drivers-gpui/releases/latest">
+      <img src="https://img.shields.io/github/v/release/wonszux/xm6-drivers-gpui?style=flat-square&logo=github" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/wonszux/xm6-drivers-gpui/actions/workflows/windows.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/wonszux/xm6-drivers-gpui/windows.yml?style=flat-square&label=Windows%20CI" alt="Windows CI" />
+    </a>
+    <img src="https://img.shields.io/badge/Windows%2011-x64%20%7C%20ARM64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11 x64 | ARM64" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License" />
+    </a>
+  </p>
+</div>
 
 Built with a single-process hybrid architecture: a **Rust native core (`xm6_core.dll`)** owning Bluetooth Classic RFCOMM, Sony MDR V2 protocol state, reconnection, tray icon rendering, and Win32 shell geometry, paired with a **C# / .NET 10 / WinUI 3** frontend styled with Fluent Design, Mica, and Acrylic.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="68%">
+      <img src="assets/screenshots/overview.png" alt="Headphone Control — Overview" />
+      <br /><sub><strong>Overview</strong> — ANC / Ambient Sound, Speak-to-Chat, DSEE Extreme &amp; playback controls</sub>
+    </td>
+    <td align="center" width="32%">
+      <img src="assets/screenshots/flyout.png" alt="Headphone Control — Quick Settings tray flyout" />
+      <br /><sub><strong>Quick Settings Flyout</strong> — Acrylic taskbar popup</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/sound.png" alt="Headphone Control — Sound & 10-band Equalizer" />
+      <br /><sub><strong>Sound</strong> — 10-band Equalizer (31 Hz–16 kHz, ±6 dB) &amp; listening effects</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/settings.png" alt="Headphone Control — Settings" />
+      <br /><sub><strong>Settings</strong> — Tray behavior, theme, global hotkeys &amp; battery alerts</sub>
+    </td>
+  </tr>
+</table>
+
+## Download
+
+Grab the latest per-user installer (`*-setup.exe`) or portable archive (`*.zip`) for **Windows 11 x64 / ARM64** from the [**Releases**](https://github.com/wonszux/xm6-drivers-gpui/releases/latest) page. No separate .NET or Windows App Runtime installation is required.
 
 ## Features
 
@@ -18,25 +64,39 @@ Built with a single-process hybrid architecture: a **Rust native core (`xm6_core
 
 ## Architecture
 
-```text
-┌────────────────────────────────────────────────────────────────┐
-│                  Single Windows Process                        │
-│                                                                │
-│  ┌──────────────────────────────┐  P/Invoke (5-fn C ABI)       │
-│  │  C# / .NET 10 / WinUI 3      │ ◄──────────────────────────► │
-│  │  - Program.cs (headless tray)│  xm6_start / xm6_set_wake    │
-│  │  - HeadphoneState (x:Bind)   │  xm6_invoke / xm6_free       │
-│  │  - FlyoutWindow (Acrylic)    │  xm6_stop + Wake callback    │
-│  │  - TrayMenuWindow (Acrylic)  │                              │
-│  │  - MainWindow (Mica)         │  ┌─────────────────────────┐ │
-│  └──────────────────────────────┘  │  Rust Core (xm6_core)   │ │
-│                                    │  - bluetooth.rs (RFCOMM)│ │
-│                                    │  - frame.rs / protocol  │ │
-│                                    │  - session.rs (worker)  │ │
-│                                    │  - tray/ (icon, layout) │ │
-│                                    │  - preferences.rs       │ │
-│                                    └─────────────────────────┘ │
-└────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph Process["Single Windows Process"]
+        direction LR
+
+        subgraph UI["C# / .NET 10 / WinUI 3"]
+            direction TB
+            Program["Program.cs<br/>Headless Win32 tray loop"]
+            State["HeadphoneState<br/>x:Bind view model"]
+            Flyout["FlyoutWindow / TrayMenuWindow<br/>Rounded Desktop Acrylic"]
+            Main["MainWindow<br/>Mica + Settings pages"]
+            Program --> State
+            State --> Flyout
+            State --> Main
+        end
+
+        subgraph Core["Rust Core (xm6_core.dll)"]
+            direction TB
+            Session["session.rs<br/>RFCOMM worker, reconnect"]
+            Protocol["frame.rs / protocol.rs<br/>Sony MDR V2 codec"]
+            Bluetooth["bluetooth.rs<br/>Bluetooth Classic RFCOMM"]
+            Tray["tray/<br/>Dynamic DPI icon, geometry"]
+            Prefs["preferences.rs<br/>Settings, battery alerts"]
+            Session --> Protocol --> Bluetooth
+            Session --> Tray
+            Session --> Prefs
+        end
+
+        UI <-->|"5-fn C ABI (P/Invoke)<br/>xm6_start · xm6_set_wake<br/>xm6_invoke · xm6_free · xm6_stop"| Core
+    end
+
+    Headset(["Sony WH-1000XM6<br/>Bluetooth Classic"])
+    Bluetooth <-->|"MDR V2 over RFCOMM"| Headset
 ```
 
 - **Rust (`src/`)** is the single source of truth for headphone state, preferences (`%LOCALAPPDATA%\Headphone Control\settings.json`), and native Action Center battery notifications (`Shell_NotifyIconW`).
