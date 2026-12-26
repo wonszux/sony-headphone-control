@@ -1,7 +1,9 @@
 // Acrylic animated tray context menu anchored to the notification icon.
+// Detaches DesktopAcrylicBackdrop on hide to release compositor resources while avoiding
+// WinUI Window recreation leaks.
 // Adapted from Sonago (MIT License). See NOTICE.
 
-using System.Diagnostics;
+using System.ComponentModel;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
@@ -18,23 +20,31 @@ public sealed partial class TrayMenuWindow : Window
     private const double EntranceMilliseconds = 160;
     private const double ExitMilliseconds = 110;
 
+    public HeadphoneState State { get; }
+
     private readonly Action<string?> openMain;
-    private readonly Action onCommandInvoked;
     private readonly Action requestExit;
+    private readonly Action onHidden;
     private readonly UISettings uiSettings = new();
-    private Snapshot? snapshot;
+    private readonly SlideAnimator animator = new();
     private RectInt32 restingBounds;
     private PointInt32 slideOffset;
-    private (PointInt32 From, PointInt32 To)? slide;
-    private long slideStart;
     private Action? afterDismiss;
     private bool shown;
+    private bool exiting;
 
-    internal TrayMenuWindow(Action<string?> openMain, Action onCommandInvoked, Action requestExit)
+    internal bool IsShown => shown;
+
+    internal TrayMenuWindow(
+        HeadphoneState state,
+        Action<string?> openMain,
+        Action requestExit,
+        Action onHidden)
     {
+        State = state;
         this.openMain = openMain;
-        this.onCommandInvoked = onCommandInvoked;
         this.requestExit = requestExit;
+        this.onHidden = onHidden;
         InitializeComponent();
 
         var presenter = OverlappedPresenter.Create();
@@ -46,6 +56,9 @@ public sealed partial class TrayMenuWindow : Window
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
         Native.DisableWindowTransitions(WinRT.Interop.WindowNative.GetWindowHandle(this));
+
+        ThemeHelper.Apply(Root, State.Theme);
+        State.PropertyChanged += OnStatePropertyChanged;
 
         Activated += (_, args) =>
         {
@@ -60,42 +73,20 @@ public sealed partial class TrayMenuWindow : Window
         };
     }
 
-    internal void ApplySnapshot(Snapshot state)
+    private void OnStatePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        snapshot = state;
-        ThemeHelper.Apply(Root, state.Preferences.Theme);
-
-        bool canNoise = state.ActiveControls && state.Noise is not null;
-        AncButton.IsEnabled = canNoise;
-        AmbientButton.IsEnabled = canNoise;
-        OffButton.IsEnabled = canNoise;
-
-        string? mode = state.Noise?.Mode;
-        AncCheck.Visibility = mode == "cancel" ? Visibility.Visible : Visibility.Collapsed;
-        AmbientCheck.Visibility = mode == "ambient" ? Visibility.Visible : Visibility.Collapsed;
-        OffCheck.Visibility = mode == "off" ? Visibility.Visible : Visibility.Collapsed;
-
-        bool canDisconnect = state.Connection is "connected" or "connecting" or "reconnecting";
-        if (canDisconnect)
-        {
-            ConnectionText.Text = state.IsConnected ? "Disconnect" : "Cancel connection";
-            ConnectionIcon.Glyph = "\uE711";
-            ConnectionButton.IsEnabled = true;
-        }
-        else
-        {
-            ConnectionText.Text = "Connect";
-            ConnectionIcon.Glyph = "\uE702";
-            ConnectionButton.IsEnabled = state.Headsets.Length > 0 && state.Connection == "offline";
-        }
+        if (shown && e.PropertyName == nameof(HeadphoneState.Theme))
+            ThemeHelper.Apply(Root, State.Theme);
     }
 
-    internal void ShowAtTray(Snapshot state)
+    internal void ShowAtTray()
     {
-        if (afterDismiss is not null)
+        if (exiting || afterDismiss is not null)
             return;
 
-        ApplySnapshot(state);
+        SystemBackdrop ??= new DesktopAcrylicBackdrop();
+        ThemeHelper.Apply(Root, State.Theme);
+        Bindings.Update();
         Root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var content = Root.DesiredSize;
         var frame = AppWindow.Size;
@@ -120,13 +111,13 @@ public sealed partial class TrayMenuWindow : Window
         var initial = rest;
         if (uiSettings.AnimationsEnabled)
         {
-            if (slide is not null && samePlacement)
+            if (animator.IsRunning && samePlacement)
                 initial = AppWindow.Position;
             else if (!shown)
                 initial = new PointInt32(rest.X + slideOffset.X, rest.Y + slideOffset.Y);
         }
 
-        StopSlide();
+        animator.Stop();
         restingBounds = bounds;
         bounds.X = initial.X;
         bounds.Y = initial.Y;
@@ -135,7 +126,7 @@ public sealed partial class TrayMenuWindow : Window
         Root.IsHitTestVisible = true;
         Activate();
         if (shown && !initial.Equals(rest))
-            StartSlide(initial, rest);
+            AnimatePosition(initial, rest, EntranceMilliseconds, easeOut: true, () => AppWindow.Move(rest));
         if (shown && Root.IsLoaded)
             OpenButton.Focus(FocusState.Programmatic);
     }
@@ -144,84 +135,69 @@ public sealed partial class TrayMenuWindow : Window
 
     private void Dismiss(Action? completion)
     {
-        if (!shown)
+        if (!shown || exiting)
             return;
 
         shown = false;
         Root.IsHitTestVisible = false;
         afterDismiss = completion;
-        StopSlide();
+        animator.Stop();
         var from = AppWindow.Position;
         var to = new PointInt32(restingBounds.X + slideOffset.X, restingBounds.Y + slideOffset.Y);
         if (uiSettings.AnimationsEnabled && !from.Equals(to))
-            StartSlide(from, to);
+            AnimatePosition(from, to, ExitMilliseconds, easeOut: false, FinishDismiss);
         else
-            HideMenu();
+            FinishDismiss();
     }
 
-    private void HideMenu()
+    private void AnimatePosition(PointInt32 from, PointInt32 to, double durationMs, bool easeOut, Action onComplete)
     {
+        animator.Start(
+            durationMs,
+            easeOut,
+            eased =>
+            {
+                var next = new PointInt32(
+                    from.X + (int)Math.Round((to.X - from.X) * eased),
+                    from.Y + (int)Math.Round((to.Y - from.Y) * eased));
+                if (!AppWindow.Position.Equals(next))
+                    AppWindow.Move(next);
+            },
+            onComplete);
+    }
+
+    private void FinishDismiss()
+    {
+        if (exiting)
+            return;
+
         AppWindow.Hide();
         var completion = afterDismiss;
         afterDismiss = null;
+        onHidden();
         completion?.Invoke();
-    }
-
-    private void StartSlide(PointInt32 from, PointInt32 to)
-    {
-        slide = (from, to);
-        slideStart = 0;
-        CompositionTarget.Rendering += AdvanceSlide;
-    }
-
-    private void AdvanceSlide(object? sender, object args)
-    {
-        if (slide is not { } current)
-            return;
-
-        if (slideStart == 0)
-            slideStart = Stopwatch.GetTimestamp();
-        double duration = shown ? EntranceMilliseconds : ExitMilliseconds;
-        double progress = Stopwatch.GetElapsedTime(slideStart).TotalMilliseconds / duration;
-        if (progress >= 1)
-        {
-            StopSlide();
-            if (shown)
-                AppWindow.Move(new PointInt32(restingBounds.X, restingBounds.Y));
-            else
-                HideMenu();
-            return;
-        }
-
-        double remaining = 1 - progress;
-        double eased = shown ? 1 - remaining * remaining * remaining : progress * progress;
-        var next = new PointInt32(
-            current.From.X + (int)Math.Round((current.To.X - current.From.X) * eased),
-            current.From.Y + (int)Math.Round((current.To.Y - current.From.Y) * eased));
-        if (!AppWindow.Position.Equals(next))
-            AppWindow.Move(next);
-    }
-
-    private void StopSlide()
-    {
-        if (slide is null)
-            return;
-
-        CompositionTarget.Rendering -= AdvanceSlide;
-        slide = null;
     }
 
     internal void CloseForExit()
     {
+        if (exiting)
+            return;
+
+        exiting = true;
         shown = false;
-        StopSlide();
         afterDismiss = null;
+        animator.Stop();
+        State.PropertyChanged -= OnStatePropertyChanged;
         AppWindow.Closing -= OnClosing;
+        SystemBackdrop = null;
         Close();
     }
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (exiting)
+            return;
+
         args.Cancel = true;
         DispatcherQueue.TryEnqueue(() => Dismiss());
     }
@@ -235,42 +211,9 @@ public sealed partial class TrayMenuWindow : Window
 
     private void Open(object sender, RoutedEventArgs args) => Dismiss(() => openMain("overview"));
     private void OpenSettings(object sender, RoutedEventArgs args) => Dismiss(() => openMain("settings"));
-
-    private void SelectAnc(object sender, RoutedEventArgs args) => Dismiss(() =>
-    {
-        Native.Run(new { action = "set_noise_mode", mode = "cancel" });
-        onCommandInvoked();
-    });
-
-    private void SelectAmbient(object sender, RoutedEventArgs args) => Dismiss(() =>
-    {
-        Native.Run(new { action = "set_noise_mode", mode = "ambient" });
-        onCommandInvoked();
-    });
-
-    private void SelectOff(object sender, RoutedEventArgs args) => Dismiss(() =>
-    {
-        Native.Run(new { action = "set_noise_mode", mode = "off" });
-        onCommandInvoked();
-    });
-
-    private void ToggleConnection(object sender, RoutedEventArgs args) => Dismiss(() =>
-    {
-        if (snapshot is null)
-            return;
-
-        if (snapshot.Connection is "connected" or "connecting" or "reconnecting")
-        {
-            Native.Run(new { action = "disconnect" });
-        }
-        else if (snapshot.Headsets.Length > 0)
-        {
-            var preferred = snapshot.Preferences.PreferredHeadset;
-            var target = snapshot.Headsets.FirstOrDefault(h => h.Address == preferred) ?? snapshot.Headsets[0];
-            Native.Run(new { action = "connect", address = target.Address });
-        }
-        onCommandInvoked();
-    });
-
+    private void SelectAnc(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("cancel"));
+    private void SelectAmbient(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("ambient"));
+    private void SelectOff(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("off"));
+    private void ToggleConnection(object sender, RoutedEventArgs args) => Dismiss(() => State.ToggleConnection());
     private void Exit(object sender, RoutedEventArgs args) => Dismiss(requestExit);
 }

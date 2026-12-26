@@ -1,9 +1,7 @@
 // Taskbar-edge docking, clipping, and smooth entrance/exit slide animations.
 // Adapted from Sonago (MIT License). See NOTICE.
 
-using System.Diagnostics;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.UI.ViewManagement;
@@ -13,14 +11,13 @@ namespace HeadphoneControl;
 public sealed partial class FlyoutWindow
 {
     private readonly UISettings uiSettings = new();
+    private readonly SlideAnimator animator = new();
     private Placement? placement;
     private RectInt32 viewport;
-    private PointInt32 outward;
+    private (int X, int Y) outward;
     private int travel;
     private double panelScale;
     private int offset;
-    private int? slideFrom;
-    private long slideStart;
 
     private void Resize(bool newAnchor = false, bool slideIn = false)
     {
@@ -44,8 +41,8 @@ public sealed partial class FlyoutWindow
         if (!newAnchor && samePlacement)
             return;
 
-        bool reversing = slideFrom.HasValue && samePlacement;
-        StopSlide();
+        bool reversing = animator.IsRunning && samePlacement;
+        animator.Stop();
         placement = place;
         panelScale = place.Dpi / 96d;
 
@@ -89,32 +86,17 @@ public sealed partial class FlyoutWindow
 
     private void StartSlide(int from)
     {
-        if (!slideFrom.HasValue)
-            CompositionTarget.Rendering += AdvanceSlide;
-        slideFrom = from;
-        slideStart = 0;
-    }
-
-    private void AdvanceSlide(object? sender, object args)
-    {
-        if (slideFrom is not int from)
-            return;
-        if (slideStart == 0)
-            slideStart = Stopwatch.GetTimestamp();
-
-        double progress = Stopwatch.GetElapsedTime(slideStart).TotalMilliseconds / (shown ? 200 : 150);
-        if (progress >= 1)
-        {
-            FinishSlide();
-            return;
-        }
-
-        double remaining = 1 - progress;
-        double eased = shown ? 1 - remaining * remaining * remaining : progress * progress;
         int to = shown ? 0 : travel - 1;
-        int next = from + (int)Math.Round((to - from) * eased);
-        if (next != offset)
-            SetOffset(next);
+        animator.Start(
+            shown ? 200 : 150,
+            easeOut: shown,
+            eased =>
+            {
+                int next = from + (int)Math.Round((to - from) * eased);
+                if (next != offset)
+                    SetOffset(next);
+            },
+            FinishSlide);
     }
 
     private void SetOffset(int pixels)
@@ -138,17 +120,16 @@ public sealed partial class FlyoutWindow
 
     private void FinishSlide()
     {
-        StopSlide();
+        animator.Stop();
         if (!shown)
+        {
             AppWindow.Hide();
+            OnHiddenComplete();
+        }
         else
+        {
             SetOffset(0);
-    }
-
-    private void StopSlide()
-    {
-        CompositionTarget.Rendering -= AdvanceSlide;
-        slideFrom = null;
+        }
     }
 
     private uint WindowDpi()

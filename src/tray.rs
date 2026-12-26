@@ -69,11 +69,21 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TrayVisualState {
+    connected: bool,
+    battery: Option<Battery>,
+    noise: Option<NoiseMode>,
+    light_taskbar: bool,
+    icon_size: i32,
+}
+
 pub(crate) struct Tray {
     pub(crate) hwnd: HWND,
     icon_handle: HICON,
+    owns_icon: bool,
     visible: bool,
-    last: Option<(bool, Option<Battery>, Option<NoiseMode>, bool)>,
+    last: Option<TrayVisualState>,
     shortcuts: [Option<Shortcut>; 3],
 }
 
@@ -115,6 +125,7 @@ impl Tray {
             let mut tray = Self {
                 hwnd,
                 icon_handle: ptr::null_mut(),
+                owns_icon: false,
                 visible: false,
                 last: None,
                 shortcuts: [None, None, None],
@@ -135,17 +146,16 @@ impl Tray {
 
     pub(crate) fn restore(&mut self) {
         self.visible = false;
-        if let Some((connected, battery, noise, _)) = self.last {
-            self.update(connected, battery, noise);
+        if let Some(last) = self.last {
+            self.update(last.connected, last.battery, last.noise);
         } else {
             self.update(false, None, None);
         }
     }
 
-    pub(crate) fn redraw_for_theme(&mut self) {
-        if let Some((connected, battery, noise, _)) = self.last {
-            self.last = None;
-            self.update(connected, battery, noise);
+    pub(crate) fn refresh_appearance(&mut self) {
+        if let Some(last) = self.last {
+            self.update(last.connected, last.battery, last.noise);
         }
     }
 
@@ -175,12 +185,19 @@ impl Tray {
         noise: Option<NoiseMode>,
     ) {
         let light_taskbar = icon::taskbar_uses_light_theme();
-        let next = (connected, battery, noise, light_taskbar);
+        let icon_size = icon::tray_icon_size(self.rect());
+        let next = TrayVisualState {
+            connected,
+            battery,
+            noise,
+            light_taskbar,
+            icon_size,
+        };
         if self.visible && self.last == Some(next) {
             return;
         }
         self.last = Some(next);
-        let hicon = icon::render_icon(connected, battery, light_taskbar);
+        let (hicon, owns_icon) = icon::render_icon(icon_size, connected, battery, light_taskbar);
         let mut data = self.base_data();
         data.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP | NIF_MESSAGE;
         data.hIcon = hicon;
@@ -219,11 +236,12 @@ impl Tray {
                     Shell_NotifyIconW(NIM_SETVERSION, &data);
                 }
             }
-            if !self.icon_handle.is_null() {
+            if self.owns_icon && !self.icon_handle.is_null() {
                 DestroyIcon(self.icon_handle);
             }
         }
         self.icon_handle = hicon;
+        self.owns_icon = owns_icon;
     }
 
     pub(crate) fn notify_balloon(&self, title: &str, body: &str, sound: bool) {
@@ -311,7 +329,7 @@ impl Drop for Tray {
                 Shell_NotifyIconW(NIM_DELETE, &self.base_data());
             }
             DestroyWindow(self.hwnd);
-            if !self.icon_handle.is_null() {
+            if self.owns_icon && !self.icon_handle.is_null() {
                 DestroyIcon(self.icon_handle);
             }
         }
@@ -397,9 +415,10 @@ unsafe extern "system" fn window_proc(
         WM_SETTINGCHANGE => {
             if wparam == SPI_SETWORKAREA as usize {
                 TrayEvent::LayoutChanged
-            } else {
-                // Redraw tray icon when Windows taskbar theme or colors change.
+            } else if is_theme_setting_change(lparam) {
                 TrayEvent::ThemeChanged
+            } else {
+                return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
             }
         }
         WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC as usize => TrayEvent::Resume,
@@ -495,6 +514,38 @@ pub(crate) fn cursor() -> POINT {
 
 pub(crate) fn left_button_down() -> bool {
     unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
+}
+
+fn is_theme_setting_change(lparam: LPARAM) -> bool {
+    if lparam == 0 {
+        return true;
+    }
+    const TARGET: &[u16] = &[
+        b'I' as u16,
+        b'm' as u16,
+        b'm' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b's' as u16,
+        b'i' as u16,
+        b'v' as u16,
+        b'e' as u16,
+        b'C' as u16,
+        b'o' as u16,
+        b'l' as u16,
+        b'o' as u16,
+        b'r' as u16,
+        b'S' as u16,
+        b'e' as u16,
+        b't' as u16,
+    ];
+    let ptr = lparam as *const u16;
+    for (idx, &expected) in TARGET.iter().enumerate() {
+        if unsafe { *ptr.add(idx) } != expected {
+            return false;
+        }
+    }
+    unsafe { *ptr.add(TARGET.len()) == 0 }
 }
 
 #[cfg(test)]

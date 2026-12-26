@@ -3,10 +3,14 @@ use std::{
     io,
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
     },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+use serde::Deserialize;
 
 use crate::{
     bluetooth::{self, Headset, Rfcomm},
@@ -51,7 +55,8 @@ pub(crate) enum Change {
     PowerOff,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum DeviceAction {
     Connect,
     Disconnect,
@@ -70,12 +75,50 @@ pub(crate) enum Event {
     Error(String),
 }
 
-pub(crate) fn start(emit: impl Fn(Event) + Send + 'static) -> io::Result<SyncSender<Command>> {
-    let (commands, inbox) = mpsc::sync_channel(8);
-    std::thread::Builder::new()
+pub(crate) struct Worker {
+    sender: Option<SyncSender<Command>>,
+    cancelled: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub(crate) fn try_send(&self, command: Command) -> Result<(), TrySendError<Command>> {
+        match &self.sender {
+            Some(sender) => sender.try_send(command),
+            None => Err(TrySendError::Disconnected(command)),
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.try_send(Command::Close);
+            drop(sender);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub(crate) fn start(emit: impl Fn(Event) + Send + 'static) -> io::Result<Worker> {
+    let (commands, inbox) = mpsc::sync_channel(16);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = Arc::clone(&cancelled);
+    let handle = std::thread::Builder::new()
         .name("sony-rfcomm".into())
-        .spawn(move || supervise(inbox, emit))?;
-    Ok(commands)
+        .spawn(move || supervise(inbox, worker_cancelled, emit))?;
+    Ok(Worker {
+        sender: Some(commands),
+        cancelled,
+        handle: Some(handle),
+    })
 }
 
 fn scan(emit: &impl Fn(Event)) {
@@ -91,10 +134,13 @@ fn retry_delay(failures: usize) -> Duration {
     Duration::from_secs(DELAYS[failures.min(DELAYS.len() - 1)])
 }
 
-fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
+fn supervise(commands: Receiver<Command>, cancelled: Arc<AtomicBool>, emit: impl Fn(Event)) {
     let mut pending: Option<(Headset, Instant)> = None;
     let mut failures = 0usize;
     loop {
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
         let command = match pending {
             Some((headset, deadline)) => {
                 match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -110,6 +156,9 @@ fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
                 Err(_) => return,
             },
         };
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
         match command {
             Command::Scan => scan(&emit),
             Command::Resume => {}
@@ -132,7 +181,7 @@ fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
                     failures = 0;
                 }
                 emit(Event::Connecting { retry });
-                let result = Session::open(headset).and_then(|mut link| {
+                let result = Session::open(headset, Arc::clone(&cancelled)).and_then(|mut link| {
                     failures = 0;
                     link.run(&commands, &emit)
                 });
@@ -140,10 +189,14 @@ fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
                     Ok(()) => {
                         emit(Event::Closed(None));
                     }
+                    Err(Error::Cancelled) => return,
                     Err(error @ Error::Rejected(_)) => {
                         emit(Event::Closed(Some(error.message())));
                     }
                     Err(error) => {
+                        if cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
                         pending = Some((headset, Instant::now() + retry_delay(failures)));
                         failures = failures.saturating_add(1);
                         emit(Event::Retrying(error.message()));
@@ -156,6 +209,7 @@ fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
 
 struct Session {
     io: Rfcomm,
+    cancelled: Arc<AtomicBool>,
     decoder: Decoder,
     queued: VecDeque<Frame>,
     sequence: u8,
@@ -170,6 +224,7 @@ enum Error {
     Io(io::Error),
     NoReply,
     Rejected(&'static str),
+    Cancelled,
 }
 
 impl Error {
@@ -183,31 +238,49 @@ impl Error {
             },
             Self::NoReply => "The headphones didn’t answer. Try again if another device is using the Sony control channel.".into(),
             Self::Rejected(message) => message.into(),
+            Self::Cancelled => "Connection cancelled.".into(),
         }
     }
 }
 
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
-        Self::Io(error)
+        if error.kind() == io::ErrorKind::Interrupted {
+            Self::Cancelled
+        } else {
+            Self::Io(error)
+        }
     }
 }
 
 impl Session {
-    fn open(headset: Headset) -> Result<Self, Error> {
-        match Self::open_once(headset) {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn open(headset: Headset, cancelled: Arc<AtomicBool>) -> Result<Self, Error> {
+        match Self::open_once(headset, Arc::clone(&cancelled)) {
             Err(Error::NoReply) => {
                 // A fresh RFCOMM socket can negotiate after the headset releases a previous controller.
-                std::thread::sleep(Duration::from_millis(450));
-                Self::open_once(headset)
+                for _ in 0..9 {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(Error::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Self::open_once(headset, cancelled)
             }
             result => result,
         }
     }
 
-    fn open_once(headset: Headset) -> Result<Self, Error> {
+    fn open_once(headset: Headset, cancelled: Arc<AtomicBool>) -> Result<Self, Error> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
         let mut link = Self {
-            io: Rfcomm::open(headset)?,
+            io: Rfcomm::open(headset, &cancelled)?,
+            cancelled,
             decoder: Decoder::default(),
             queued: VecDeque::new(),
             sequence: 0,
@@ -293,11 +366,15 @@ impl Session {
     ) -> Result<Frame, Error> {
         let deadline = Instant::now() + wait;
         loop {
+            if self.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(Error::NoReply);
             }
-            if let Some(frame) = self.next(remaining)?
+            let slice = remaining.min(READ_INTERVAL);
+            if let Some(frame) = self.next(slice)?
                 && matches(&frame)
             {
                 return Ok(frame);
@@ -350,6 +427,9 @@ impl Session {
         let mut check_link = Instant::now() + BATTERY_INTERVAL;
         let mut missed_polls = 0;
         loop {
+            if self.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             match commands.try_recv() {
                 Ok(Command::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
                 Ok(Command::Connect(_)) => {
@@ -378,6 +458,7 @@ impl Session {
                 }
                 Ok(Command::Change(change)) => {
                     let error = match self.change(change) {
+                        Err(Error::Cancelled) => return Err(Error::Cancelled),
                         Err(Error::Io(error)) => return Err(Error::Io(error)),
                         Err(error) => Some(error.message()),
                         Ok(()) => None,
@@ -480,22 +561,28 @@ impl Session {
         // noise mode while a later GET reports the current DSP effect as inactive.
         let notify_deadline = Instant::now() + Duration::from_millis(650);
         while !confirmed(&self.state) {
+            if self.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let remaining = notify_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
-            self.next(remaining)?;
+            self.next(remaining.min(READ_INTERVAL))?;
         }
         if confirmed(&self.state) {
             return Ok(());
         }
         for _ in 0..3 {
+            if self.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             // Some DSP settings report the previous value while transitioning.
             let _ = self.optional(query)?;
             if confirmed(&self.state) {
                 return Ok(());
             }
-            self.next(Duration::from_millis(180))?;
+            self.next(Duration::from_millis(180).min(READ_INTERVAL))?;
             if confirmed(&self.state) {
                 return Ok(());
             }
@@ -707,8 +794,8 @@ impl Session {
                     }
                 }
             }
-        } else if let Err(Error::Io(error)) = result {
-            return Err(Error::Io(error));
+        } else if let Err(error @ (Error::Io(_) | Error::Cancelled)) = result {
+            return Err(error);
         }
         self.verify(Query::peripheral(kind), |state| {
             state
@@ -736,6 +823,19 @@ mod tests {
         assert_eq!(retry_delay(usize::MAX), Duration::from_secs(60));
     }
 
+    #[test]
+    fn worker_stops_promptly_and_joins() {
+        let (tx, _events) = mpsc::channel();
+        let mut worker = start(move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        let started = Instant::now();
+        worker.stop();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(worker.try_send(Command::Scan).is_err());
+    }
+
     fn until(events: &Receiver<Event>, condition: impl Fn(&Event) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
@@ -751,17 +851,17 @@ mod tests {
 
     fn reconnect(headset: Headset) {
         let (tx, events) = mpsc::channel();
-        let commands = start(move |event| {
+        let mut worker = start(move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
-        commands.send(Command::Connect(headset)).unwrap();
+        worker.try_send(Command::Connect(headset)).unwrap();
         until(&events, |event| matches!(event, Event::Synced));
-        commands.send(Command::Scan).unwrap();
+        worker.try_send(Command::Scan).unwrap();
         until(&events, |event| matches!(event, Event::Scanned(_)));
-        commands.send(Command::Connect(headset)).unwrap();
+        worker.try_send(Command::Connect(headset)).unwrap();
         until(&events, |event| matches!(event, Event::Error(_)));
-        commands.send(Command::DropLink).unwrap();
+        worker.try_send(Command::DropLink).unwrap();
         until(&events, |event| matches!(event, Event::Retrying(_)));
         until(&events, |event| {
             matches!(event, Event::Connecting { retry: true })
@@ -771,8 +871,9 @@ mod tests {
             |event| matches!(event, Event::State(state) if state.battery.is_some() && state.noise.is_some()),
         );
         until(&events, |event| matches!(event, Event::Synced));
-        commands.send(Command::Close).unwrap();
+        worker.try_send(Command::Close).unwrap();
         until(&events, |event| matches!(event, Event::Closed(None)));
+        worker.stop();
         eprintln!(
             "Active scan, duplicate connect, and automatic reconnection verified on the live headset."
         );
@@ -784,8 +885,9 @@ mod tests {
         let headsets = bluetooth::paired_headsets().expect("enumerate Windows Bluetooth devices");
         eprintln!("Windows found {} paired XM6 headset(s)", headsets.len());
         let headset = *headsets.first().expect("a paired WH-1000XM6");
+        let cancelled = Arc::new(AtomicBool::new(false));
         let mut session =
-            Session::open(headset).unwrap_or_else(|error| panic!("{}", error.message()));
+            Session::open(headset, cancelled).unwrap_or_else(|error| panic!("{}", error.message()));
         eprintln!(
             "Firmware {}. T1 functions {:02x?}",
             session.state.firmware, session.capabilities

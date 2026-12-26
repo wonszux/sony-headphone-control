@@ -4,17 +4,21 @@ use std::{mem::size_of, ptr};
 
 use windows_sys::{
     Win32::{
+        Foundation::RECT,
         Graphics::Gdi::{
             ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
             CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
             DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER,
-            DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FW_BOLD, FW_SEMIBOLD, OUT_TT_PRECIS,
-            SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+            DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FW_BOLD, FW_SEMIBOLD,
+            MONITOR_DEFAULTTONEAREST, MonitorFromRect, OUT_TT_PRECIS, SelectObject, SetBkColor,
+            SetBkMode, SetTextColor, TRANSPARENT,
         },
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::{
-            HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi},
-            WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO, SM_CXSMICON},
+            HiDpi::{GetDpiForMonitor, GetDpiForSystem, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI},
+            WindowsAndMessaging::{
+                CreateIconIndirect, HICON, ICONINFO, IDI_APPLICATION, LoadIconW, SM_CXSMICON,
+            },
         },
     },
     core::w,
@@ -39,18 +43,38 @@ pub(crate) fn taskbar_uses_light_theme() -> bool {
     status == 0 && value != 0
 }
 
-pub(crate) fn tray_icon_size() -> i32 {
+pub(crate) fn tray_icon_size(icon_rect: Option<RECT>) -> i32 {
     unsafe {
-        let dpi = GetDpiForSystem().max(96);
-        let size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
-        size.clamp(16, 64)
+        let mut dpi = GetDpiForSystem().max(96);
+        if let Some(rect) = icon_rect {
+            let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+            let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0
+                && dpi_x >= 96
+            {
+                dpi = dpi_x;
+            }
+        }
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi).clamp(16, 64)
     }
 }
 
-pub(crate) fn render_icon(connected: bool, battery: Option<Battery>, light_taskbar: bool) -> HICON {
-    let size = tray_icon_size();
+pub(crate) fn render_icon(
+    size: i32,
+    connected: bool,
+    battery: Option<Battery>,
+    light_taskbar: bool,
+) -> (HICON, bool) {
     let pixels = render_pixels(size, connected, battery, light_taskbar);
-    create_hicon(size, &pixels)
+    let icon = create_hicon(size, &pixels);
+    if !icon.is_null() {
+        (icon, true)
+    } else {
+        (
+            unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) },
+            false,
+        )
+    }
 }
 
 fn premultiply(a: u8, r: u8, g: u8, b: u8) -> u32 {

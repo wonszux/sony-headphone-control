@@ -2,18 +2,39 @@
     x:Class="HeadphoneControl.Pages.OverviewPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:local="using:HeadphoneControl">
 
     <StackPanel Spacing="20">
         <!-- Offline / Headset picker -->
-        <StackPanel x:Name="OfflinePanel" Spacing="12" Visibility="Collapsed">
+        <StackPanel Spacing="12" Visibility="{x:Bind State.IsOffline, Mode=OneWay}">
             <TextBlock Text="Connect your headphones" Style="{StaticResource BodyStrongTextBlockStyle}" />
-            <TextBlock x:Name="OfflineDescription"
+            <TextBlock Text="{x:Bind State.MainOfflineDescription, Mode=OneWay}"
                        TextWrapping="Wrap"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <StackPanel x:Name="PairedHeadsetsList" Spacing="4" />
+            <ItemsRepeater ItemsSource="{x:Bind State.PairedHeadsets}">
+                <ItemsRepeater.Layout>
+                    <StackLayout Spacing="4" />
+                </ItemsRepeater.Layout>
+                <ItemsRepeater.ItemTemplate>
+                    <DataTemplate x:DataType="local:HeadsetItem">
+                        <controls:SettingsCard Header="{x:Bind Name}"
+                                               Description="{x:Bind Description, Mode=OneWay}">
+                            <controls:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE702;" />
+                            </controls:SettingsCard.HeaderIcon>
+                            <Button Content="Connect"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Tag="{x:Bind Address}"
+                                    IsEnabled="{x:Bind CanConnect, Mode=OneWay}"
+                                    Click="OnConnectHeadsetClicked" />
+                        </controls:SettingsCard>
+                    </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+            </ItemsRepeater>
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                <Button x:Name="RefreshDevicesButton" Click="OnScanClicked"
+                <Button IsEnabled="{x:Bind State.ScanButtonEnabled, Mode=OneWay}"
+                        Click="OnScanClicked"
                         AutomationProperties.Name="Refresh Bluetooth devices">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE72C;" FontSize="14" />
@@ -25,21 +46,23 @@
         </StackPanel>
 
         <!-- Connected controls -->
-        <StackPanel x:Name="ConnectedPanel" Spacing="20" Visibility="Collapsed">
+        <StackPanel Spacing="20" Visibility="{x:Bind State.IsConnected, Mode=OneWay}">
             <!-- Noise control section -->
             <StackPanel Spacing="6">
                 <TextBlock Text="Noise control" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,2" />
 
-                <TextBlock x:Name="NoiseUnavailableText"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Visibility="Collapsed" />
+                <TextBlock Text="{x:Bind State.NoiseUnavailableText, Mode=OneWay}"
+                           Visibility="{x:Bind State.ShowNoiseUnavailable, Mode=OneWay}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                <StackPanel x:Name="NoiseControlsStack" Spacing="4">
+                <StackPanel Spacing="4" Visibility="{x:Bind State.HasNoise, Mode=OneWay}">
                     <controls:SettingsCard Header="Listening mode">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xEA18;" />
                         </controls:SettingsCard.HeaderIcon>
                         <controls:Segmented x:Name="NoiseSegmented"
+                                            IsEnabled="{x:Bind State.CanChangeNoise, Mode=OneWay}"
+                                            SelectedIndex="{x:Bind State.NoiseModeIndex, Mode=OneWay}"
                                             SelectionChanged="OnNoiseModeChanged"
                                             AutomationProperties.Name="Noise control mode">
                             <controls:SegmentedItem Tag="cancel" Content="ANC" />
@@ -48,51 +71,60 @@
                         </controls:Segmented>
                     </controls:SettingsCard>
 
-                    <controls:SettingsCard x:Name="AmbientLevelCard" Header="Ambient sound level"
-                                           Visibility="Collapsed">
+                    <controls:SettingsCard Header="Ambient sound level"
+                                           Visibility="{x:Bind State.ShowAmbientSlider, Mode=OneWay}">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE767;" />
                         </controls:SettingsCard.HeaderIcon>
                         <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <Slider x:Name="AmbientSlider" Width="190" Minimum="1" Maximum="20"
+                            <Slider Width="190" Minimum="1" Maximum="20"
                                     StepFrequency="1" SnapsTo="StepValues"
+                                    IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                    Value="{x:Bind State.AmbientSliderValue, Mode=OneWay}"
                                     ValueChanged="OnAmbientSliderChanged"
                                     PointerCaptureLost="OnAmbientSliderReleased"
                                     AutomationProperties.Name="Ambient sound level" />
-                            <TextBlock x:Name="AmbientLevelText" MinWidth="42" TextAlignment="Right"
+                            <TextBlock Text="{x:Bind State.AmbientLevelText, Mode=OneWay}"
+                                       MinWidth="42" TextAlignment="Right"
                                        VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                     </controls:SettingsCard>
 
-                    <controls:SettingsCard x:Name="FocusVoiceCard" Header="Focus on voice"
+                    <controls:SettingsCard Header="Focus on voice"
                                            Description="Emphasize voices while reducing background noise"
-                                           Visibility="Collapsed">
+                                           Visibility="{x:Bind State.IsAmbientMode, Mode=OneWay}">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE720;" />
                         </controls:SettingsCard.HeaderIcon>
                         <ToggleSwitch x:Name="FocusVoiceSwitch" OnContent="On" OffContent="Off"
+                                      IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                      IsOn="{x:Bind State.FocusVoice, Mode=OneWay}"
                                       Toggled="OnFocusVoiceToggled"
                                       AutomationProperties.Name="Focus on voice" />
                     </controls:SettingsCard>
 
-                    <controls:SettingsCard x:Name="AutoAmbientCard" Header="Auto ambient level"
+                    <controls:SettingsCard Header="Auto ambient level"
                                            Description="Adjust ambient sound automatically based on surroundings"
-                                           Visibility="Collapsed">
+                                           Visibility="{x:Bind State.ShowAutoAmbient, Mode=OneWay}">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE945;" />
                         </controls:SettingsCard.HeaderIcon>
                         <ToggleSwitch x:Name="AutoAmbientSwitch" OnContent="On" OffContent="Off"
+                                      IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                      IsOn="{x:Bind State.AutoAmbient, Mode=OneWay}"
                                       Toggled="OnAutoAmbientToggled"
                                       AutomationProperties.Name="Auto ambient level" />
                     </controls:SettingsCard>
 
-                    <controls:SettingsCard x:Name="SensitivityCard" Header="Auto sensitivity"
-                                           Visibility="Collapsed">
+                    <controls:SettingsCard Header="Auto sensitivity"
+                                           Visibility="{x:Bind State.ShowAutoSensitivity, Mode=OneWay}">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE9E9;" />
                         </controls:SettingsCard.HeaderIcon>
                         <ComboBox x:Name="SensitivityCombo" MinWidth="150"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                  SelectedIndex="{x:Bind State.AutoSensitivityIndex, Mode=OneWay}"
                                   SelectionChanged="OnSensitivityChanged"
                                   AutomationProperties.Name="Ambient sensitivity">
                             <ComboBoxItem Content="Standard" Tag="0" />
@@ -104,71 +136,83 @@
             </StackPanel>
 
             <!-- Quick settings -->
-            <StackPanel x:Name="QuickSettingsSection" Spacing="4" Visibility="Collapsed">
+            <StackPanel Spacing="4" Visibility="{x:Bind State.HasQuickSettings, Mode=OneWay}">
                 <TextBlock Text="Quick settings" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
 
-                <controls:SettingsCard x:Name="SpeakCard" Header="Speak-to-Chat"
+                <controls:SettingsCard Header="Speak-to-Chat"
                                        Description="Automatically pause playback and pass through voices when you speak"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasSpeakToChat, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE8BD;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="SpeakSwitch" OnContent="On" OffContent="Off"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                  IsOn="{x:Bind State.SpeakToChat, Mode=OneWay}"
                                   Toggled="OnSpeakToggled"
                                   AutomationProperties.Name="Speak-to-Chat" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="DseeCard" Header="DSEE Extreme"
+                <controls:SettingsCard Header="DSEE Extreme"
                                        Description="Upscale compressed digital music in real time"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasDsee, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE8D6;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="DseeSwitch" OnContent="On" OffContent="Off"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                  IsOn="{x:Bind State.Dsee, Mode=OneWay}"
                                   Toggled="OnDseeToggled"
                                   AutomationProperties.Name="DSEE Extreme" />
                 </controls:SettingsCard>
             </StackPanel>
 
             <!-- Playback & headset volume -->
-            <StackPanel x:Name="PlaybackSection" Spacing="4" Visibility="Collapsed">
+            <StackPanel Spacing="4" Visibility="{x:Bind State.HasPlaybackSection, Mode=OneWay}">
                 <TextBlock Text="Playback" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
 
-                <controls:SettingsCard x:Name="PlaybackCard" Header="Media controls"
+                <controls:SettingsCard Header="Media controls"
                                        Description="Control playback and headset volume directly">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE768;" />
                     </controls:SettingsCard.HeaderIcon>
                     <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                        <StackPanel x:Name="TransportControls" Orientation="Horizontal" Spacing="4"
-                                    Visibility="Collapsed">
-                            <Button x:Name="PrevButton" Width="36" Height="32" Padding="0"
+                        <StackPanel Orientation="Horizontal" Spacing="4"
+                                    Visibility="{x:Bind State.HasTransportControls, Mode=OneWay}">
+                            <Button Width="36" Height="32" Padding="0"
+                                    IsEnabled="{x:Bind State.CanTransport, Mode=OneWay}"
                                     Click="OnPreviousClicked" ToolTipService.ToolTip="Previous track"
                                     AutomationProperties.Name="Previous track">
                                 <FontIcon Glyph="&#xE892;" FontSize="14" />
                             </Button>
-                            <Button x:Name="PlayPauseButton" Width="36" Height="32" Padding="0"
+                            <Button Width="36" Height="32" Padding="0"
+                                    IsEnabled="{x:Bind State.CanTransport, Mode=OneWay}"
+                                    ToolTipService.ToolTip="{x:Bind State.PlayPauseTooltip, Mode=OneWay}"
                                     Click="OnPlayPauseClicked" AutomationProperties.Name="Play or pause">
-                                <FontIcon x:Name="PlayPauseIcon" Glyph="&#xE768;" FontSize="14" />
+                                <FontIcon Glyph="{x:Bind State.PlayPauseGlyph, Mode=OneWay}" FontSize="14" />
                             </Button>
-                            <Button x:Name="NextButton" Width="36" Height="32" Padding="0"
+                            <Button Width="36" Height="32" Padding="0"
+                                    IsEnabled="{x:Bind State.CanTransport, Mode=OneWay}"
                                     Click="OnNextClicked" ToolTipService.ToolTip="Next track"
                                     AutomationProperties.Name="Next track">
                                 <FontIcon Glyph="&#xE893;" FontSize="14" />
                             </Button>
                         </StackPanel>
 
-                        <StackPanel x:Name="VolumeControls" Orientation="Horizontal" Spacing="8"
-                                    VerticalAlignment="Center" Visibility="Collapsed">
-                            <Button x:Name="VolumeDownButton" Width="32" Height="32" Padding="0"
+                        <StackPanel Orientation="Horizontal" Spacing="8"
+                                    VerticalAlignment="Center"
+                                    Visibility="{x:Bind State.HasVolumeControls, Mode=OneWay}">
+                            <Button Width="32" Height="32" Padding="0"
+                                    IsEnabled="{x:Bind State.CanVolumeDown, Mode=OneWay}"
                                     Click="OnVolumeDownClicked" ToolTipService.ToolTip="Lower headset volume"
                                     AutomationProperties.Name="Lower headset volume">
                                 <FontIcon Glyph="&#xE738;" FontSize="12" />
                             </Button>
-                            <TextBlock x:Name="VolumeText" MinWidth="46" TextAlignment="Center"
+                            <TextBlock Text="{x:Bind State.VolumeText, Mode=OneWay}"
+                                       MinWidth="46" TextAlignment="Center"
                                        VerticalAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <Button x:Name="VolumeUpButton" Width="32" Height="32" Padding="0"
+                            <Button Width="32" Height="32" Padding="0"
+                                    IsEnabled="{x:Bind State.CanVolumeUp, Mode=OneWay}"
                                     Click="OnVolumeUpClicked" ToolTipService.ToolTip="Raise headset volume"
                                     AutomationProperties.Name="Raise headset volume">
                                 <FontIcon Glyph="&#xE710;" FontSize="12" />

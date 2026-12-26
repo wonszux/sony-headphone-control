@@ -1,3 +1,4 @@
+using System.Runtime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 
@@ -6,18 +7,20 @@ namespace HeadphoneControl;
 public sealed partial class App : Application
 {
     private readonly Native.Wake wake;
+    private readonly string[] initialActions;
     private DispatcherQueue? dispatcher;
-    private AppNotifications? notifications;
+    private DispatcherQueueTimer? ambientCommitTimer;
+    private DispatcherQueueTimer? idleTrimTimer;
+    private HeadphoneState? state;
     private MainWindow? mainWindow;
     private FlyoutWindow? flyoutWindow;
     private TrayMenuWindow? trayMenuWindow;
-    private Snapshot? currentSnapshot;
     private int pumpQueued;
     private volatile bool stopping;
-    private bool started;
 
-    public App()
+    internal App(string[] initialActions)
     {
+        this.initialActions = initialActions;
         InitializeComponent();
         wake = WakeDispatcher;
         UnhandledException += OnUnhandledException;
@@ -25,87 +28,106 @@ public sealed partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
-        try
-        {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Headphone Control");
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(
-                Path.Combine(dir, "last-error.log"),
-                $"{DateTime.Now:O}\n{e.Message}\n{e.Exception}\n");
-        }
-        catch
-        {
-            // Ignore logging failures during crash handling.
-        }
+        Program.LogCrash("UnhandledException", e.Exception);
     }
-
-    internal Snapshot CurrentSnapshot => currentSnapshot ??= Native.Call<Snapshot>(new { action = "snapshot" });
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         dispatcher = DispatcherQueue.GetForCurrentThread();
+
+        ambientCommitTimer = dispatcher.CreateTimer();
+        ambientCommitTimer.Interval = TimeSpan.FromMilliseconds(200);
+        ambientCommitTimer.IsRepeating = false;
+        ambientCommitTimer.Tick += (_, _) => state?.CommitPendingAmbientLevel();
+
+        idleTrimTimer = dispatcher.CreateTimer();
+        idleTrimTimer.Interval = TimeSpan.FromMilliseconds(400);
+        idleTrimTimer.IsRepeating = false;
+        idleTrimTimer.Tick += (_, _) => TrimMemoryIfIdle();
+
         try
         {
-            if (!Native.Start(wake))
-            {
-                Shutdown();
-                return;
-            }
-            started = true;
-            notifications = new AppNotifications(dispatcher, () => OpenMainWindow());
-            notifications.Register();
-            currentSnapshot = Native.Call<Snapshot>(new { action = "snapshot" });
+            state = new HeadphoneState(
+                fetchSnapshot: () => Native.Call<Snapshot>(new { action = "snapshot" }),
+                invokeCore: Native.Run,
+                scheduleAmbientCommit: () =>
+                {
+                    ambientCommitTimer.Stop();
+                    ambientCommitTimer.Start();
+                },
+                cancelAmbientCommit: () => ambientCommitTimer.Stop());
 
-            bool background = Environment.GetCommandLineArgs()
-                .Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase));
-            if (!background)
-            {
-                OpenMainWindow();
-            }
+            Native.SetWake(wake);
+
+            foreach (string action in initialActions)
+                HandleAction(action);
+
+            // Drain any events queued during the headless -> WinUI handoff.
+            Pump();
         }
         catch (Exception error)
         {
             stopping = true;
+            Program.LogCrash("OnLaunched", error);
             Native.ShowStartupError(error.Message);
             Shutdown();
         }
     }
 
-    private FlyoutWindow Flyout => flyoutWindow ??= new FlyoutWindow(
-        openMain: page => OpenMainWindow(page),
-        onCommandInvoked: RefreshAll);
+    private HeadphoneState State => state ?? throw new InvalidOperationException("Application state is not initialized.");
+
+    private bool AnyWindowVisible =>
+        mainWindow is { IsVisible: true } ||
+        flyoutWindow is { IsShown: true } ||
+        trayMenuWindow is { IsShown: true };
 
     internal void OpenMainWindow(string? page = null)
     {
         if (stopping)
             return;
 
+        idleTrimTimer?.Stop();
         flyoutWindow?.HideImmediately();
         trayMenuWindow?.Dismiss();
 
-        if (mainWindow is null)
-        {
-            mainWindow = new MainWindow(
-                getSnapshot: () => CurrentSnapshot,
-                onCommandInvoked: RefreshAll,
-                onPreviewFlyout: () => Flyout.ShowFromApp(),
-                onQuitRequested: Shutdown);
-        }
+        mainWindow ??= new MainWindow(
+            state: State,
+            onPreviewFlyout: () => EnsureFlyout().ShowFromApp(),
+            onQuitRequested: Shutdown,
+            onHiddenToTray: ScheduleIdleTrim);
 
-        mainWindow.Present(CurrentSnapshot, page);
+        State.Refresh();
+        mainWindow.Present(page);
     }
 
-    internal void RefreshAll()
+    private FlyoutWindow EnsureFlyout()
     {
-        if (!started || stopping)
+        idleTrimTimer?.Stop();
+        return flyoutWindow ??= new FlyoutWindow(
+            state: State,
+            openMain: page => OpenMainWindow(page),
+            onHidden: ScheduleIdleTrim);
+    }
+
+    private void ScheduleIdleTrim()
+    {
+        if (stopping || AnyWindowVisible)
             return;
 
-        currentSnapshot = Native.Call<Snapshot>(new { action = "snapshot" });
-        flyoutWindow?.ApplySnapshot(currentSnapshot);
-        trayMenuWindow?.ApplySnapshot(currentSnapshot);
-        mainWindow?.ApplySnapshot(currentSnapshot);
+        idleTrimTimer?.Stop();
+        idleTrimTimer?.Start();
+    }
+
+    private void TrimMemoryIfIdle()
+    {
+        if (stopping || AnyWindowVisible)
+            return;
+
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        Native.TrimWorkingSet();
     }
 
     private void WakeDispatcher()
@@ -120,78 +142,71 @@ public sealed partial class App : Application
     private void Pump()
     {
         Interlocked.Exchange(ref pumpQueued, 0);
-        if (!started || stopping)
+        if (stopping || state is null)
             return;
 
         try
         {
             var drained = Native.Call<DrainResult>(new { action = "drain" });
 
-            foreach (var note in drained.Notifications)
-            {
-                notifications?.Show(note.Title, note.Body, note.Sound);
-            }
-
-            if (drained.StateChanged)
-            {
-                RefreshAll();
-            }
+            if (drained.StateChanged && AnyWindowVisible)
+                state.Refresh();
 
             foreach (string action in drained.Actions)
             {
-                switch (action)
-                {
-                    case "toggle":
-                    case "toggle_activate":
-                        trayMenuWindow?.Dismiss();
-                        Flyout.ToggleFromTray(CurrentSnapshot, activate: action == "toggle_activate");
-                        break;
-                    case "outside_click":
-                        flyoutWindow?.DismissPassivePanel();
-                        break;
-                    case "context_menu":
-                        flyoutWindow?.DismissPassivePanel();
-                        trayMenuWindow ??= new TrayMenuWindow(
-                            openMain: page => OpenMainWindow(page),
-                            onCommandInvoked: RefreshAll,
-                            requestExit: Shutdown);
-                        trayMenuWindow.ShowAtTray(CurrentSnapshot);
-                        break;
-                    case "open_main":
-                        OpenMainWindow();
-                        break;
-                    case "layout_changed":
-                        trayMenuWindow?.Dismiss();
-                        flyoutWindow?.OnDesktopLayoutChanged();
-                        break;
-                    case "quit":
-                        Shutdown();
-                        return;
-                }
+                if (HandleAction(action))
+                    return;
             }
         }
         catch (Exception ex)
         {
-            LogError("Pump", ex);
-            throw;
+            Program.LogCrash("Pump", ex);
         }
     }
 
-    private static void LogError(string context, Exception ex)
+    private bool HandleAction(string action)
     {
-        try
+        switch (action)
         {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Headphone Control");
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(
-                Path.Combine(dir, "last-error.log"),
-                $"{DateTime.Now:O} [{context}]\n{ex}\n");
-        }
-        catch
-        {
-            // Ignore logging failures.
+            case "toggle":
+            case "toggle_activate":
+                trayMenuWindow?.Dismiss();
+                if (flyoutWindow is { IsShown: true })
+                {
+                    flyoutWindow.HideImmediately();
+                }
+                else
+                {
+                    State.Refresh();
+                    EnsureFlyout().ToggleFromTray(activate: action == "toggle_activate");
+                }
+                return false;
+            case "outside_click":
+                flyoutWindow?.DismissPassivePanel();
+                return false;
+            case "context_menu":
+                flyoutWindow?.DismissPassivePanel();
+                idleTrimTimer?.Stop();
+                State.Refresh();
+                trayMenuWindow ??= new TrayMenuWindow(
+                    state: State,
+                    openMain: page => OpenMainWindow(page),
+                    requestExit: Shutdown,
+                    onHidden: ScheduleIdleTrim);
+                trayMenuWindow.ShowAtTray();
+                return false;
+            case "open_main":
+                OpenMainWindow();
+                return false;
+            case "layout_changed":
+                trayMenuWindow?.Dismiss();
+                flyoutWindow?.OnDesktopLayoutChanged();
+                return false;
+            case "quit":
+                Shutdown();
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -201,15 +216,15 @@ public sealed partial class App : Application
             return;
 
         stopping = true;
-        notifications?.Unregister();
+        ambientCommitTimer?.Stop();
+        idleTrimTimer?.Stop();
         flyoutWindow?.CloseForExit();
+        flyoutWindow = null;
         trayMenuWindow?.CloseForExit();
+        trayMenuWindow = null;
         mainWindow?.CloseForExit();
-        if (started)
-        {
-            Native.Stop();
-            started = false;
-        }
+        mainWindow = null;
+        Native.Stop();
         Exit();
     }
 }

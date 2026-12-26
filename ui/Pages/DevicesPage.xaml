@@ -2,25 +2,26 @@
     x:Class="HeadphoneControl.Pages.DevicesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:local="using:HeadphoneControl">
 
     <StackPanel Spacing="20">
-        <TextBlock x:Name="OfflineNotice"
-                   Text="Connect your headphones to manage Multipoint devices and headphone settings."
+        <TextBlock Text="Connect your headphones to manage Multipoint devices and headphone settings."
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   Visibility="Collapsed" />
+                   Visibility="{x:Bind State.IsOffline, Mode=OneWay}" />
 
-        <StackPanel x:Name="ConnectedPanel" Spacing="20" Visibility="Collapsed">
+        <StackPanel Spacing="20" Visibility="{x:Bind State.IsConnected, Mode=OneWay}">
             <!-- Multipoint paired devices -->
             <StackPanel Spacing="6">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                     <StackPanel Spacing="2">
                         <TextBlock Text="Multipoint" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        <TextBlock x:Name="MultipointSummary"
+                        <TextBlock Text="{x:Bind State.MultipointSummary, Mode=OneWay}"
                                    Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
-                    <Button x:Name="RefreshMultipointButton" Grid.Column="1" VerticalAlignment="Center"
+                    <Button Grid.Column="1" VerticalAlignment="Center"
+                            IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                             Click="OnRefreshDevicesClicked"
                             ToolTipService.ToolTip="Refresh paired audio devices"
                             AutomationProperties.Name="Refresh paired audio devices">
@@ -28,78 +29,115 @@
                     </Button>
                 </Grid>
 
-                <TextBlock x:Name="MultipointUnavailableText"
+                <TextBlock Text="{x:Bind State.MultipointUnavailableText, Mode=OneWay}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Visibility="Collapsed" />
+                           Visibility="{x:Bind State.ShowMultipointUnavailable, Mode=OneWay}" />
 
-                <StackPanel x:Name="MultipointDevicesList" Spacing="4" />
+                <ItemsRepeater ItemsSource="{x:Bind State.MultipointDevices}">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Spacing="4" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="local:MultipointDeviceItem">
+                            <controls:SettingsCard Header="{x:Bind Name, Mode=OneWay}"
+                                                   Description="{x:Bind Description, Mode=OneWay}">
+                                <controls:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="{x:Bind Glyph, Mode=OneWay}" />
+                                </controls:SettingsCard.HeaderIcon>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Use for audio"
+                                            Tag="{x:Bind}"
+                                            Visibility="{x:Bind ShowSwitchAudio, Mode=OneWay}"
+                                            IsEnabled="{x:Bind CanSwitchAudio, Mode=OneWay}"
+                                            Click="OnSwitchAudioClicked" />
+                                    <Button Content="{x:Bind LinkActionLabel, Mode=OneWay}"
+                                            Tag="{x:Bind}"
+                                            Visibility="{x:Bind ShowLinkAction, Mode=OneWay}"
+                                            IsEnabled="{x:Bind CanLinkAction, Mode=OneWay}"
+                                            Click="OnDeviceLinkClicked" />
+                                </StackPanel>
+                            </controls:SettingsCard>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
             </StackPanel>
 
             <!-- Headphone settings -->
-            <StackPanel x:Name="HeadphoneSettingsSection" Spacing="4" Visibility="Collapsed">
+            <StackPanel Spacing="4" Visibility="{x:Bind State.HasHeadphoneSettings, Mode=OneWay}">
                 <TextBlock Text="Headphone settings" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
 
-                <controls:SettingsCard x:Name="MultipointToggleCard" Header="Connect to two devices"
+                <controls:SettingsCard Header="Connect to two devices"
                                        Description="Keep two audio devices connected simultaneously"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasMultipointToggle, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE7F4;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="MultipointSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.MultipointEnabled, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                   Toggled="OnMultipointToggled"
                                   AutomationProperties.Name="Connect to two devices" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="TouchPanelCard" Header="Touch sensor"
+                <controls:SettingsCard Header="Touch sensor"
                                        Description="Enable touch controls on the right ear cup"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasTouchPanel, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE815;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="TouchPanelSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.TouchPanelEnabled, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                   Toggled="OnTouchPanelToggled"
                                   AutomationProperties.Name="Touch sensor" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="SidetoneCard" Header="Hear your voice in calls"
+                <controls:SettingsCard Header="Hear your voice in calls"
                                        Description="Play your own voice through the headphones during calls"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasSidetone, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE717;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="SidetoneSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.SidetoneEnabled, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                   Toggled="OnSidetoneToggled"
                                   AutomationProperties.Name="Hear your voice in calls" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="WearPauseCard" Header="Pause on removal"
+                <controls:SettingsCard Header="Pause on removal"
                                        Description="Pause playback when you take off the headphones"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasWearPause, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE769;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="WearPauseSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.WearPauseEnabled, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                   Toggled="OnWearPauseToggled"
                                   AutomationProperties.Name="Pause on removal" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="HeadGesturesCard" Header="Head gestures"
+                <controls:SettingsCard Header="Head gestures"
                                        Description="Nod to answer a call or shake your head to decline"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasHeadGestures, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE77B;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="HeadGesturesSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.HeadGesturesEnabled, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                   Toggled="OnHeadGesturesToggled"
                                   AutomationProperties.Name="Head gestures" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="AutoPowerCard" Header="Automatic power off"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Automatic power off"
+                                       Visibility="{x:Bind State.HasAutoPower, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE823;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="AutoPowerCombo" MinWidth="170"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                               SelectionChanged="OnAutoPowerChanged"
                               AutomationProperties.Name="Automatic power off">
                         <ComboBoxItem Content="When removed" Tag="16" />
@@ -107,12 +145,13 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="NoiseButtonCard" Header="Noise control button"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Noise control button"
+                                       Visibility="{x:Bind State.HasNoiseButton, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xEA18;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="NoiseButtonCombo" MinWidth="210"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                               SelectionChanged="OnNoiseButtonChanged"
                               AutomationProperties.Name="Noise control button">
                         <ComboBoxItem Content="Noise cancelling / Ambient" Tag="2" />
@@ -122,12 +161,13 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="GuidanceVolumeCard" Header="Voice guidance volume"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Voice guidance volume"
+                                       Visibility="{x:Bind State.HasGuidanceVolume, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE767;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="GuidanceVolumeCombo" MinWidth="140"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                               SelectionChanged="OnGuidanceVolumeChanged"
                               AutomationProperties.Name="Voice guidance volume">
                         <ComboBoxItem Content="−2" Tag="254" />
@@ -138,21 +178,24 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="CodecCard" Header="Audio codec"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Audio codec"
+                                       Visibility="{x:Bind State.HasCodec, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE8D6;" />
                     </controls:SettingsCard.HeaderIcon>
-                    <TextBlock x:Name="CodecText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="{x:Bind State.CodecLabel, Mode=OneWay}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="PowerOffCard" Header="Headphone power"
+                <controls:SettingsCard Header="Headphone power"
                                        Description="Turn off the headphones and disconnect active audio devices"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasPowerOff, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE7E8;" />
                     </controls:SettingsCard.HeaderIcon>
-                    <Button x:Name="PowerOffButton" Content="Power off" Click="OnPowerOffClicked" />
+                    <Button Content="Power off"
+                            IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                            Click="OnPowerOffClicked" />
                 </controls:SettingsCard>
             </StackPanel>
         </StackPanel>

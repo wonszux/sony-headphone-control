@@ -1,12 +1,24 @@
-using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 
 namespace HeadphoneControl;
 
-internal static class ThemeHelper
+public static class ThemeHelper
 {
+    private static readonly SolidColorBrush ConnectedBrush = new(Color.FromArgb(255, 16, 185, 129));
+    private static readonly SolidColorBrush BusyBrush = new(Color.FromArgb(255, 245, 158, 11));
+    private static readonly SolidColorBrush OfflineBrush = new(Color.FromArgb(255, 138, 144, 158));
+
+    public static SolidColorBrush StatusBrush(ConnectionStatusKind kind) => kind switch
+    {
+        ConnectionStatusKind.Connected => ConnectedBrush,
+        ConnectionStatusKind.Busy => BusyBrush,
+        _ => OfflineBrush
+    };
+
     internal static ElementTheme Parse(string? theme) => theme switch
     {
         "light" => ElementTheme.Light,
@@ -21,71 +33,39 @@ internal static class ThemeHelper
             root.RequestedTheme = requested;
 
         if (titleBar is not null)
-            SyncTitleBar(titleBar, root.ActualTheme);
+            SyncTitleBar(titleBar, requested);
     }
 
-    internal static void SyncTitleBar(AppWindowTitleBar titleBar, ElementTheme actualTheme)
+    internal static void SyncTitleBar(AppWindowTitleBar titleBar, ElementTheme requestedTheme)
     {
-        bool dark = actualTheme == ElementTheme.Dark;
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonForegroundColor = dark ? Colors.White : Color.FromArgb(255, 26, 26, 26);
-        titleBar.ButtonInactiveForegroundColor = dark
-            ? Color.FromArgb(255, 160, 160, 160)
-            : Color.FromArgb(255, 110, 110, 110);
-        titleBar.ButtonHoverBackgroundColor = dark
-            ? Color.FromArgb(24, 255, 255, 255)
-            : Color.FromArgb(16, 0, 0, 0);
-        titleBar.ButtonPressedBackgroundColor = dark
-            ? Color.FromArgb(36, 255, 255, 255)
-            : Color.FromArgb(26, 0, 0, 0);
-    }
-
-    internal static string BatteryGlyph(BatteryDto battery)
-    {
-        if (battery.Charging == 1)
+        titleBar.PreferredTheme = requestedTheme switch
         {
-            return battery.Level switch
-            {
-                >= 95 => "\uEBAB",
-                >= 85 => "\uEBAA",
-                >= 75 => "\uEBA9",
-                >= 65 => "\uEBA8",
-                >= 55 => "\uEBA7",
-                >= 45 => "\uEBA6",
-                >= 35 => "\uEBA5",
-                >= 25 => "\uEBA4",
-                >= 15 => "\uEBA3",
-                >= 5 => "\uEBA2",
-                _ => "\uEBA1"
-            };
-        }
-
-        return battery.Level switch
-        {
-            >= 95 => "\uE83F",
-            >= 85 => "\uE859",
-            >= 75 => "\uE858",
-            >= 65 => "\uE857",
-            >= 55 => "\uE856",
-            >= 45 => "\uE855",
-            >= 35 => "\uE854",
-            >= 25 => "\uE853",
-            >= 15 => "\uE852",
-            >= 5 => "\uE851",
-            _ => "\uE850"
+            ElementTheme.Light => TitleBarTheme.Light,
+            ElementTheme.Dark => TitleBarTheme.Dark,
+            _ => TitleBarTheme.UseDefaultAppMode
         };
     }
 
-    internal static string CodecLabel(int codec) => codec switch
+    internal static void SelectComboByTag(ComboBox combo, string target, int fallbackIndex = -1)
     {
-        0 => "Negotiating",
-        1 => "SBC",
-        2 => "AAC",
-        0x10 => "LDAC",
-        0x20 => "aptX",
-        0x21 => "aptX HD",
-        0x30 => "LC3",
-        _ => "Unknown"
-    };
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (combo.Items[i] is ComboBoxItem item && Equals(item.Tag?.ToString(), target))
+            {
+                if (combo.SelectedIndex != i)
+                    combo.SelectedIndex = i;
+                return;
+            }
+        }
+        if (combo.SelectedIndex != fallbackIndex)
+            combo.SelectedIndex = fallbackIndex;
+    }
+
+    internal static bool TryGetSelectedIntTag(ComboBox combo, out int value)
+    {
+        if (combo.SelectedItem is ComboBoxItem item && int.TryParse(item.Tag?.ToString(), out value))
+            return true;
+        value = 0;
+        return false;
+    }
 }

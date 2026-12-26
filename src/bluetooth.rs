@@ -2,6 +2,7 @@ use std::{
     io,
     mem::size_of,
     ptr,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -135,8 +136,15 @@ fn timed_out() -> io::Error {
     io::ErrorKind::TimedOut.into()
 }
 
+fn interrupted() -> io::Error {
+    io::ErrorKind::Interrupted.into()
+}
+
 impl Rfcomm {
-    pub(crate) fn open(headset: Headset) -> io::Result<Self> {
+    pub(crate) fn open(headset: Headset, cancelled: &AtomicBool) -> io::Result<Self> {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(interrupted());
+        }
         let winsock = Winsock::new()?;
         let socket = unsafe { socket(i32::from(AF_BTH), SOCK_STREAM, BTHPROTO_RFCOMM as i32) };
         if socket == INVALID_SOCKET {
@@ -175,8 +183,19 @@ impl Rfcomm {
                 Some(WSAEWOULDBLOCK | WSAEINPROGRESS) => {}
                 _ => return Err(error),
             }
-            if !connection.ready(false, Duration::from_secs(8))? {
-                return Err(timed_out());
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(interrupted());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(timed_out());
+                }
+                let slice = remaining.min(Duration::from_millis(120));
+                if connection.ready(false, slice)? {
+                    break;
+                }
             }
         }
         Ok(connection)

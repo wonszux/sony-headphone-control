@@ -3,6 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:local="using:HeadphoneControl"
     Title="Headphone quick controls">
 
     <Grid x:Name="Root" Background="Transparent">
@@ -30,35 +31,41 @@
                             <StackPanel VerticalAlignment="Center" Spacing="1">
                                 <TextBlock Text="WH-1000XM6" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <Ellipse x:Name="StatusDot" Width="7" Height="7" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="ConnectionStatus"
+                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                             Fill="{x:Bind local:ThemeHelper.StatusBrush(State.StatusKind), Mode=OneWay}" />
+                                    <TextBlock Text="{x:Bind State.ConnectionLabel, Mode=OneWay}"
                                                Style="{StaticResource CaptionTextBlockStyle}"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                             </StackPanel>
                         </StackPanel>
 
-                        <StackPanel x:Name="BatteryBadge" Grid.Column="1" Orientation="Horizontal"
-                                    Spacing="6" VerticalAlignment="Center" Visibility="Collapsed">
-                            <FontIcon x:Name="BatteryIcon" Glyph="&#xE83F;" FontSize="16" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                    Visibility="{x:Bind State.HasBattery, Mode=OneWay}">
+                            <FontIcon Glyph="{x:Bind State.BatteryGlyph, Mode=OneWay}" FontSize="16" />
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="BatteryPercent" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                <TextBlock Text="{x:Bind State.BatteryPercentText, Mode=OneWay}"
+                                           Style="{StaticResource BodyStrongTextBlockStyle}"
                                            HorizontalAlignment="Right" />
-                                <TextBlock x:Name="ChargingLabel" Text="Charging"
+                                <TextBlock Text="Charging"
+                                           Visibility="{x:Bind State.IsCharging, Mode=OneWay}"
                                            Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                           Visibility="Collapsed" />
+                                           Foreground="{ThemeResource SystemFillColorSuccessBrush}" />
                             </StackPanel>
                         </StackPanel>
                     </Grid>
 
                     <!-- Inline error notice -->
-                    <InfoBar x:Name="ErrorNotice" Severity="Error" IsClosable="False" IsOpen="False" />
+                    <InfoBar Severity="Error" IsClosable="False"
+                             IsOpen="{x:Bind State.HasError, Mode=OneWay}"
+                             Message="{x:Bind State.ErrorMessage, Mode=OneWay}" />
 
                     <!-- Connected controls -->
-                    <StackPanel x:Name="ConnectedSection" Spacing="12" Visibility="Collapsed">
+                    <StackPanel Spacing="12" Visibility="{x:Bind State.IsConnected, Mode=OneWay}">
                         <controls:Segmented x:Name="NoiseSegmented"
                                             HorizontalAlignment="Stretch"
+                                            IsEnabled="{x:Bind State.CanChangeNoise, Mode=OneWay}"
+                                            SelectedIndex="{x:Bind State.NoiseModeIndex, Mode=OneWay}"
                                             SelectionChanged="OnNoiseModeChanged"
                                             AutomationProperties.Name="Noise control">
                             <controls:SegmentedItem Tag="cancel" Content="ANC">
@@ -79,27 +86,33 @@
                         </controls:Segmented>
 
                         <!-- Ambient level slider (shown in Ambient manual mode) -->
-                        <Grid x:Name="AmbientLevelRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10"
-                              Visibility="Collapsed">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10"
+                              Visibility="{x:Bind State.ShowAmbientSlider, Mode=OneWay}">
                             <FontIcon Glyph="&#xE767;" FontSize="14"
                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                       VerticalAlignment="Center" />
-                            <Slider x:Name="AmbientSlider" Grid.Column="1" Minimum="1" Maximum="20"
+                            <Slider Grid.Column="1" Minimum="1" Maximum="20"
                                     StepFrequency="1" SnapsTo="StepValues"
+                                    IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                    Value="{x:Bind State.AmbientSliderValue, Mode=OneWay}"
                                     ValueChanged="OnAmbientSliderChanged"
                                     PointerCaptureLost="OnAmbientSliderReleased"
                                     AutomationProperties.Name="Ambient sound level" />
-                            <TextBlock x:Name="AmbientLevelText" Grid.Column="2" MinWidth="36"
+                            <TextBlock Grid.Column="2" MinWidth="36"
+                                       Text="{x:Bind State.AmbientLevelText, Mode=OneWay}"
                                        TextAlignment="Right" VerticalAlignment="Center"
                                        Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
 
                         <!-- Quick toggles -->
-                        <Grid x:Name="QuickTogglesRow" ColumnDefinitions="*,*" ColumnSpacing="8"
-                              Visibility="Collapsed">
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="8"
+                              Visibility="{x:Bind State.HasFlyoutQuickToggles, Mode=OneWay}">
                             <ToggleButton x:Name="SpeakToggle" Grid.Column="0" HorizontalAlignment="Stretch"
-                                          Height="36" Click="OnSpeakToggleClicked" Visibility="Collapsed"
+                                          Height="36" Click="OnSpeakToggleClicked"
+                                          Visibility="{x:Bind State.HasSpeakToChat, Mode=OneWay}"
+                                          IsChecked="{x:Bind State.SpeakToChat, Mode=OneWay}"
+                                          IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                           AutomationProperties.Name="Speak-to-Chat">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8BD;" FontSize="14" />
@@ -107,7 +120,10 @@
                                 </StackPanel>
                             </ToggleButton>
                             <ToggleButton x:Name="VoiceFocusToggle" Grid.Column="1" HorizontalAlignment="Stretch"
-                                          Height="36" Click="OnVoiceFocusClicked" Visibility="Collapsed"
+                                          Height="36" Click="OnVoiceFocusClicked"
+                                          Visibility="{x:Bind State.IsAmbientMode, Mode=OneWay}"
+                                          IsChecked="{x:Bind State.FocusVoice, Mode=OneWay}"
+                                          IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
                                           AutomationProperties.Name="Focus on voice">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE720;" FontSize="14" />
@@ -118,15 +134,20 @@
                     </StackPanel>
 
                     <!-- Offline / reconnecting section -->
-                    <StackPanel x:Name="OfflineSection" Spacing="10" Visibility="Collapsed">
-                        <TextBlock x:Name="OfflineHint" TextWrapping="Wrap"
+                    <StackPanel Spacing="10" Visibility="{x:Bind State.IsOffline, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind State.OfflineHint, Mode=OneWay}"
+                                   TextWrapping="Wrap"
                                    Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="ConnectButton" Content="Connect"
+                            <Button Content="Connect"
                                     Style="{StaticResource AccentButtonStyle}"
+                                    Visibility="{x:Bind State.HasHeadsets, Mode=OneWay}"
+                                    IsEnabled="{x:Bind State.ConnectButtonEnabled, Mode=OneWay}"
                                     Click="OnConnectClicked" />
-                            <Button x:Name="ScanButton" Content="Refresh" Click="OnScanClicked" />
+                            <Button Content="Refresh"
+                                    IsEnabled="{x:Bind State.ScanButtonEnabled, Mode=OneWay}"
+                                    Click="OnScanClicked" />
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>
@@ -139,10 +160,11 @@
                         CornerRadius="0,0,8,8"
                         Padding="12,8">
                     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
-                        <Button x:Name="FooterDisconnectButton" Content="Disconnect"
+                        <Button Content="{x:Bind State.DisconnectLabel, Mode=OneWay}"
+                                Visibility="{x:Bind State.CanDisconnect, Mode=OneWay}"
                                 Background="Transparent" BorderThickness="0"
                                 Padding="8,4" Height="30"
-                                Click="OnDisconnectClicked" Visibility="Collapsed" />
+                                Click="OnDisconnectClicked" />
                         <Button Grid.Column="1" Content="Open app"
                                 Background="Transparent" BorderThickness="0"
                                 Padding="10,4" Height="30"

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using HeadphoneControl.Pages;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
@@ -5,48 +6,40 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
-using Windows.UI;
 
 namespace HeadphoneControl;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly Func<Snapshot> getSnapshot;
-    private readonly Action onCommandInvoked;
+    public HeadphoneState State { get; }
+
     private readonly Action onPreviewFlyout;
     private readonly Action onQuitRequested;
+    private readonly Action onHiddenToTray;
     private readonly nint hwnd;
 
-    private OverviewPage? overviewPage;
-    private SoundPage? soundPage;
-    private DevicesPage? devicesPage;
-    private SettingsPage? settingsPage;
-
     private string currentPage = "overview";
-    private Snapshot? snapshot;
+    private bool visible;
     private bool exiting;
     private bool sizedOnce;
 
+    internal bool IsVisible => visible;
+
     internal MainWindow(
-        Func<Snapshot> getSnapshot,
-        Action onCommandInvoked,
+        HeadphoneState state,
         Action onPreviewFlyout,
-        Action onQuitRequested)
+        Action onQuitRequested,
+        Action onHiddenToTray)
     {
-        this.getSnapshot = getSnapshot;
-        this.onCommandInvoked = onCommandInvoked;
+        State = state;
         this.onPreviewFlyout = onPreviewFlyout;
         this.onQuitRequested = onQuitRequested;
+        this.onHiddenToTray = onHiddenToTray;
 
         InitializeComponent();
 
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "app.ico"));
-
-        if (MicaController.IsSupported())
-            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
-        else if (DesktopAcrylicController.IsSupported())
-            SystemBackdrop = new DesktopAcrylicBackdrop();
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -57,14 +50,14 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = 480;
         }
 
-        Root.ActualThemeChanged += (_, _) => ThemeHelper.SyncTitleBar(AppWindow.TitleBar, Root.ActualTheme);
+        State.PropertyChanged += OnStatePropertyChanged;
         AppWindow.Closing += OnClosing;
         AppWindow.Changed += OnWindowChanged;
 
         NavView.SelectedItem = NavView.MenuItems[0];
     }
 
-    internal void Present(Snapshot state, string? page = null)
+    internal void Present(string? page = null)
     {
         if (!sizedOnce)
         {
@@ -79,65 +72,62 @@ public sealed partial class MainWindow : Window
             AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
         }
 
-        ApplySnapshot(state);
+        EnsureBackdrop();
+        ApplyTheme();
 
-        if (!string.IsNullOrEmpty(page) && page != currentPage)
-        {
-            SelectNavItem(page);
-            ShowPage(page);
-        }
+        string target = string.IsNullOrEmpty(page) ? currentPage : page;
+        if (target != currentPage)
+            SelectNavItem(target);
+        else if (PageHost.Children.Count == 0)
+            ShowPage(target);
 
+        visible = true;
         AppWindow.Show();
         Activate();
         Native.BringToFront(hwnd);
-        ThemeHelper.SyncTitleBar(AppWindow.TitleBar, Root.ActualTheme);
     }
 
-    internal void ApplySnapshot(Snapshot state)
+    private void HideToTray()
     {
-        snapshot = state;
-        ThemeHelper.Apply(Root, state.Preferences.Theme, AppWindow.TitleBar);
+        if (!visible)
+            return;
 
-        HeaderStatusText.Text = state.ConnectionLabel;
-        HeaderStatusDot.Fill = new SolidColorBrush(state.IsConnected
-            ? Color.FromArgb(255, 16, 185, 129)
-            : state.Connection is "connecting" or "reconnecting" or "searching"
-                ? Color.FromArgb(255, 245, 158, 11)
-                : Color.FromArgb(255, 138, 144, 158));
+        visible = false;
+        AppWindow.Hide();
+        PageHost.Children.Clear();
+        onHiddenToTray();
+    }
 
-        bool hasFirmware = state.IsConnected && !string.IsNullOrWhiteSpace(state.Firmware);
-        FirmwareText.Text = hasFirmware ? $"Firmware {state.Firmware}" : "";
-        FirmwareText.Visibility = hasFirmware ? Visibility.Visible : Visibility.Collapsed;
+    private void EnsureBackdrop()
+    {
+        if (SystemBackdrop is not null)
+            return;
 
-        if (state.Battery is { } battery)
-        {
-            HeaderBatteryPanel.Visibility = Visibility.Visible;
-            HeaderBatteryIcon.Glyph = ThemeHelper.BatteryGlyph(battery);
-            HeaderBatteryText.Text = $"{battery.Level}%";
-            HeaderChargingText.Visibility = battery.Charging == 1 ? Visibility.Visible : Visibility.Collapsed;
-        }
-        else
-        {
-            HeaderBatteryPanel.Visibility = Visibility.Collapsed;
-        }
-
-        bool canDisconnect = state.Connection is "connected" or "connecting" or "reconnecting";
-        HeaderDisconnectButton.Visibility = canDisconnect ? Visibility.Visible : Visibility.Collapsed;
-        HeaderDisconnectButton.Content = state.IsConnected ? "Disconnect" : "Cancel";
-
-        GlobalErrorBar.Message = state.Error ?? "";
-        GlobalErrorBar.IsOpen = !string.IsNullOrEmpty(state.Error);
-
-        UpdateActivePage(state);
+        if (MicaController.IsSupported())
+            SystemBackdrop = new MicaBackdrop { Kind = MicaKind.Base };
+        else if (DesktopAcrylicController.IsSupported())
+            SystemBackdrop = new DesktopAcrylicBackdrop();
     }
 
     internal void CloseForExit()
     {
         exiting = true;
+        visible = false;
+        State.PropertyChanged -= OnStatePropertyChanged;
         AppWindow.Closing -= OnClosing;
         AppWindow.Changed -= OnWindowChanged;
+        PageHost.Children.Clear();
+        SystemBackdrop = null;
         Close();
     }
+
+    private void OnStatePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (visible && e.PropertyName == nameof(HeadphoneState.Theme))
+            ApplyTheme();
+    }
+
+    private void ApplyTheme() => ThemeHelper.Apply(Root, State.Theme, AppWindow.TitleBar);
 
     private void SelectNavItem(string tag)
     {
@@ -163,70 +153,40 @@ public sealed partial class MainWindow : Window
         currentPage = tag;
         FrameworkElement page = tag switch
         {
-            "sound" => soundPage ??= new SoundPage(onCommandInvoked),
-            "devices" => devicesPage ??= new DevicesPage(onCommandInvoked),
-            "settings" => settingsPage ??= new SettingsPage(onCommandInvoked, onPreviewFlyout, onQuitRequested),
-            _ => overviewPage ??= new OverviewPage(onCommandInvoked)
+            "sound" => new SoundPage(State),
+            "devices" => new DevicesPage(State),
+            "settings" => new SettingsPage(State, onPreviewFlyout, onQuitRequested),
+            _ => new OverviewPage(State)
         };
 
         PageHost.Children.Clear();
         PageHost.Children.Add(page);
-        UpdateActivePage(snapshot ?? getSnapshot());
     }
 
-    private void UpdateActivePage(Snapshot state)
-    {
-        switch (currentPage)
-        {
-            case "overview":
-                overviewPage?.ApplySnapshot(state);
-                break;
-            case "sound":
-                soundPage?.ApplySnapshot(state);
-                break;
-            case "devices":
-                devicesPage?.ApplySnapshot(state);
-                break;
-            case "settings":
-                settingsPage?.ApplySnapshot(state);
-                break;
-        }
-    }
-
-    private void OnHeaderDisconnectClicked(object sender, RoutedEventArgs args)
-    {
-        Native.Run(new { action = "disconnect" });
-        onCommandInvoked();
-    }
+    private void OnHeaderDisconnectClicked(object sender, RoutedEventArgs args) => State.Disconnect();
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (exiting)
             return;
 
-        var prefs = (snapshot ?? getSnapshot()).Preferences;
-        if (prefs.CloseToTray)
-        {
-            args.Cancel = true;
-            AppWindow.Hide();
-        }
+        args.Cancel = true;
+        if (State.Preferences.CloseToTray)
+            HideToTray();
         else
-        {
-            args.Cancel = true;
             DispatcherQueue.TryEnqueue(() => onQuitRequested());
-        }
     }
 
     private void OnWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
-        if (exiting || !args.DidPresenterChange)
+        if (exiting || !visible || !args.DidPresenterChange)
             return;
 
         if (sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter &&
-            (snapshot ?? getSnapshot()).Preferences.MinimizeToTray)
+            State.Preferences.MinimizeToTray)
         {
             presenter.Restore();
-            sender.Hide();
+            HideToTray();
         }
     }
 }

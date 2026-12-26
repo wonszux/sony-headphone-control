@@ -5,20 +5,19 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls">
 
     <StackPanel Spacing="20">
-        <TextBlock x:Name="OfflineNotice"
-                   Text="Connect your headphones to adjust equalizer and listening effects."
+        <TextBlock Text="Connect your headphones to adjust equalizer and listening effects."
                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   Visibility="Collapsed" />
+                   Visibility="{x:Bind State.IsOffline, Mode=OneWay}" />
 
-        <StackPanel x:Name="ConnectedPanel" Spacing="20" Visibility="Collapsed">
+        <StackPanel Spacing="20" Visibility="{x:Bind State.IsConnected, Mode=OneWay}">
             <!-- Equalizer section -->
             <StackPanel Spacing="6">
                 <TextBlock Text="Equalizer" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,2" />
-                <TextBlock x:Name="EqUnavailableText"
+                <TextBlock Text="{x:Bind State.EqUnavailableText, Mode=OneWay}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Visibility="Collapsed" />
+                           Visibility="{x:Bind State.ShowEqUnavailable, Mode=OneWay}" />
 
-                <StackPanel x:Name="EqPanel" Spacing="4">
+                <StackPanel Spacing="4" Visibility="{x:Bind State.HasEq, Mode=OneWay}">
                     <controls:SettingsCard Header="Preset" Description="10 bands · ±6 dB">
                         <controls:SettingsCard.HeaderIcon>
                             <FontIcon Glyph="&#xE9E9;" />
@@ -60,22 +59,26 @@
                                            Header="Custom curve"
                                            Description="This preset doesn’t report band values. Start a custom curve from flat."
                                            Visibility="Collapsed">
-                        <Button x:Name="StartFromFlatButton" Content="Start from flat" Click="OnStartFromFlatClicked" />
+                        <Button Content="Start from flat"
+                                IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                                Click="OnStartFromFlatClicked" />
                     </controls:SettingsCard>
                 </StackPanel>
             </StackPanel>
 
             <!-- Listening effects -->
-            <StackPanel x:Name="EffectsSection" Spacing="4" Visibility="Collapsed">
+            <StackPanel Spacing="4" Visibility="{x:Bind State.HasEffectsSection, Mode=OneWay}">
                 <TextBlock Text="Listening effects" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
 
-                <controls:SettingsCard x:Name="SpeakSensitivityCard" Header="Voice detection"
+                <controls:SettingsCard Header="Voice detection"
                                        Description="Speak-to-Chat microphone sensitivity"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasSpeakDetails, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE720;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="SpeakSensitivityCombo" MinWidth="160"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                              SelectedIndex="{x:Bind State.SpeakSensitivityIndex, Mode=OneWay}"
                               SelectionChanged="OnSpeakSensitivityChanged"
                               AutomationProperties.Name="Voice detection sensitivity">
                         <ComboBoxItem Content="Automatic" Tag="0" />
@@ -84,13 +87,15 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="SpeakResumeCard" Header="Resume audio"
+                <controls:SettingsCard Header="Resume audio"
                                        Description="Time before playback resumes after speaking"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasSpeakDetails, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE823;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="SpeakResumeCombo" MinWidth="160"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                              SelectedIndex="{x:Bind State.SpeakResumeIndex, Mode=OneWay}"
                               SelectionChanged="OnSpeakResumeChanged"
                               AutomationProperties.Name="Speak-to-Chat resume delay">
                         <ComboBoxItem Content="Short delay" Tag="0" />
@@ -100,13 +105,15 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="SpatialUpmixCard" Header="Spatial upmix"
+                <controls:SettingsCard Header="Spatial upmix"
                                        Description="Virtual surround processing for stereo audio"
-                                       Visibility="Collapsed">
+                                       Visibility="{x:Bind State.HasSpatialUpmix, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE7F5;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="SpatialUpmixCombo" MinWidth="160"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                              SelectedIndex="{x:Bind State.SpatialUpmixIndex, Mode=OneWay}"
                               SelectionChanged="OnSpatialUpmixChanged"
                               AutomationProperties.Name="Spatial upmix">
                         <ComboBoxItem Content="Off" Tag="0" />
@@ -116,34 +123,40 @@
                     </ComboBox>
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="CinemaCard" Header="Cinema upmix"
-                                       Description="Spatial sound for movies"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Cinema upmix"
+                                       Description="{x:Bind State.CinemaDescription, Mode=OneWay}"
+                                       Visibility="{x:Bind State.HasCinema, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE8B2;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="CinemaSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.CinemaOn, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.CinemaEnabled, Mode=OneWay}"
                                   Toggled="OnCinemaToggled"
                                   AutomationProperties.Name="Cinema upmix" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="BackgroundMusicCard" Header="Background music"
-                                       Description="Make audio sound like it’s playing around you"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Background music"
+                                       Description="{x:Bind State.BackgroundMusicDescription, Mode=OneWay}"
+                                       Visibility="{x:Bind State.HasBackgroundMusic, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xEC4F;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ToggleSwitch x:Name="BackgroundMusicSwitch" OnContent="On" OffContent="Off"
+                                  IsOn="{x:Bind State.BackgroundMusicOn, Mode=OneWay}"
+                                  IsEnabled="{x:Bind State.BackgroundMusicEnabled, Mode=OneWay}"
                                   Toggled="OnBackgroundMusicToggled"
                                   AutomationProperties.Name="Background music" />
                 </controls:SettingsCard>
 
-                <controls:SettingsCard x:Name="BackgroundRoomCard" Header="Room size"
-                                       Visibility="Collapsed">
+                <controls:SettingsCard Header="Room size"
+                                       Visibility="{x:Bind State.ShowBackgroundRoom, Mode=OneWay}">
                     <controls:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE80F;" />
                     </controls:SettingsCard.HeaderIcon>
                     <ComboBox x:Name="BackgroundRoomCombo" MinWidth="160"
+                              IsEnabled="{x:Bind State.ActiveControls, Mode=OneWay}"
+                              SelectedIndex="{x:Bind State.BackgroundRoomIndex, Mode=OneWay}"
                               SelectionChanged="OnBackgroundRoomChanged"
                               AutomationProperties.Name="Background music room size">
                         <ComboBoxItem Content="Small" Tag="0" />

@@ -35,3 +35,8 @@ jobs:
                   throw "Missing expected output file: $file"
               }
           }
+
+      - name: Verify tray lifecycle integration test
+        env:
+          XM6_WINUI_EXE: target/ci/win-x64/headphone-control.exe
+        run: cargo test --locked --test windows_tray -- --ignored --nocapture

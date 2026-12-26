@@ -22,13 +22,13 @@ Built with a single-process hybrid architecture: a **Rust native core (`xm6_core
 ┌────────────────────────────────────────────────────────────────┐
 │                  Single Windows Process                        │
 │                                                                │
-│  ┌──────────────────────────────┐  P/Invoke (4-fn C ABI)       │
+│  ┌──────────────────────────────┐  P/Invoke (5-fn C ABI)       │
 │  │  C# / .NET 10 / WinUI 3      │ ◄──────────────────────────► │
-│  │  - App.xaml.cs (tray host)   │  xm6_start / xm6_invoke      │
-│  │  - FlyoutWindow (Acrylic)    │  xm6_free  / xm6_stop        │
-│  │  - TrayMenuWindow (Acrylic)  │  + Wake callback -> Dispatch │
-│  │  - MainWindow (Mica)         │                              │
-│  │  - AppNotifications (Toasts) │  ┌─────────────────────────┐ │
+│  │  - Program.cs (headless tray)│  xm6_start / xm6_set_wake    │
+│  │  - HeadphoneState (x:Bind)   │  xm6_invoke / xm6_free       │
+│  │  - FlyoutWindow (Acrylic)    │  xm6_stop + Wake callback    │
+│  │  - TrayMenuWindow (Acrylic)  │                              │
+│  │  - MainWindow (Mica)         │  ┌─────────────────────────┐ │
 │  └──────────────────────────────┘  │  Rust Core (xm6_core)   │ │
 │                                    │  - bluetooth.rs (RFCOMM)│ │
 │                                    │  - frame.rs / protocol  │ │
@@ -39,9 +39,9 @@ Built with a single-process hybrid architecture: a **Rust native core (`xm6_core
 └────────────────────────────────────────────────────────────────┘
 ```
 
-- **Rust (`src/`)** is the single source of truth for headphone state and preferences (`%LOCALAPPDATA%\Headphone Control\settings.json`).
-- **UI windows are lazily initialized** — launching with `--background` creates zero XAML windows until the user opens the flyout or main window.
-- **Zero UI polling timers** — the RFCOMM worker pushes events over an internal queue and wakes the WinUI `DispatcherQueue`.
+- **Rust (`src/`)** is the single source of truth for headphone state, preferences (`%LOCALAPPDATA%\Headphone Control\settings.json`), and native Action Center battery notifications (`Shell_NotifyIconW`).
+- **Deferred WinUI initialization** — launching with `--background` runs a pure Win32 tray message loop with zero WinUI/XAML/GPU DLLs loaded until the user opens a window.
+- **Zero UI polling timers** — the RFCOMM worker pushes events over an internal queue and wakes the host dispatcher; background updates do not touch UI state while all windows are hidden.
 
 ## Build & Run
 
@@ -67,8 +67,11 @@ Built with a single-process hybrid architecture: a **Rust native core (`xm6_core
 ### Tests
 
 ```powershell
-# Rust core unit tests (framing, protocol, preferences, placement, tray icon)
+# Rust core unit tests (framing, protocol, preferences, placement, tray icon, bridge, queue)
 cargo test --locked
+
+# End-to-end tray startup, single-instance handoff, and clean shutdown test (requires Release build)
+cargo test --locked --test windows_tray -- --ignored --nocapture
 
 # Live WH-1000XM6 handshake, state sync, and reconnect test (requires paired & powered XM6)
 cargo test live_headset -- --ignored --nocapture
@@ -80,7 +83,7 @@ cargo test live_headset -- --ignored --nocapture
 
 ## Distribution
 
-The app ships unpackaged (`WindowsPackageType=None`) with **self-contained .NET 10 + modular Windows App SDK (`WinUI` + `DWrite`)** and ReadyToRun enabled in Release builds — requiring no separate .NET or Windows App Runtime installation. Both portable ZIP archives and per-user Inno Setup installers (`installer/headphone-control.iss`) are produced by `.github/workflows/release.yml`.
+The app ships unpackaged (`WindowsPackageType=None`) with **self-contained .NET 10 + modular Windows App SDK (`WinUI` + `DWrite`)** — requiring no separate .NET or Windows App Runtime installation. Both portable ZIP archives and per-user Inno Setup installers (`installer/headphone-control.iss`) are produced by `.github/workflows/release.yml`.
 
 ## Upstream Research & Attribution
 

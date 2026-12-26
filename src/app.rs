@@ -1,13 +1,15 @@
-//! Single-source-of-truth application core driven by the WinUI dispatcher thread.
+//! Single-source-of-truth application core driven by the host dispatcher thread.
 //! Thread-local bridge and wake-queue architecture adapted from Sonago (MIT License). See NOTICE.
 
 mod bridge;
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     sync::{
-        Arc,
-        mpsc::{self, SyncSender},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
     },
 };
 
@@ -18,28 +20,66 @@ use crate::{
     Result,
     bluetooth::Headset,
     preferences::{BatteryAlert, BatteryAlerts, Preferences},
-    protocol::{NoiseChange, State},
-    session::{self, Change, Command, Event},
+    protocol::{GeneralSetting, NoiseChange, Setting, State, SwitchSetting},
+    session::{self, Change, Command, Event, Worker},
     tray::{self, InstanceGuard, Tray, TrayEvent},
 };
 
+const MAX_PENDING_CHANGES: usize = 8;
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
-    static EVENTS: RefCell<Option<EventSender>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Option<Arc<EventHub>>> = const { RefCell::new(None) };
 }
 
 pub(crate) type Wake = extern "C" fn();
 
-#[derive(Clone)]
-struct EventSender {
+struct EventHub {
     queue: mpsc::Sender<AppEvent>,
-    wake: Wake,
+    wake: Mutex<Option<Wake>>,
+    alive: AtomicBool,
 }
 
-impl EventSender {
+impl EventHub {
+    fn new(queue: mpsc::Sender<AppEvent>, wake: Option<Wake>) -> Arc<Self> {
+        Arc::new(Self {
+            queue,
+            wake: Mutex::new(wake),
+            alive: AtomicBool::new(true),
+        })
+    }
+
     fn post(&self, event: AppEvent) {
+        if !self.alive.load(Ordering::Acquire) {
+            return;
+        }
         if self.queue.send(event).is_ok() {
-            (self.wake)();
+            self.notify_host();
+        }
+    }
+
+    fn set_wake(&self, wake: Option<Wake>) {
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = wake;
+        }
+        if self.alive.load(Ordering::Acquire) && wake.is_some() {
+            self.notify_host();
+        }
+    }
+
+    fn shutdown(&self) {
+        self.alive.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = None;
+        }
+    }
+
+    fn notify_host(&self) {
+        let wake = self.wake.lock().ok().and_then(|guard| *guard);
+        if let Some(wake) = wake
+            && self.alive.load(Ordering::Acquire)
+        {
+            wake();
         }
     }
 }
@@ -51,8 +91,8 @@ enum AppEvent {
 
 pub(crate) fn tray_event(event: TrayEvent) {
     EVENTS.with(|events| {
-        if let Some(sender) = events.borrow().as_ref() {
-            sender.post(AppEvent::Tray(event));
+        if let Some(hub) = events.borrow().as_ref() {
+            hub.post(AppEvent::Tray(event));
         }
     });
 }
@@ -75,14 +115,69 @@ pub(crate) enum Connection {
     Closing,
 }
 
-#[derive(Serialize)]
-pub(crate) struct NotificationPayload {
-    pub(crate) title: String,
-    pub(crate) body: String,
-    pub(crate) sound: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangeKey {
+    NoiseMode,
+    NoiseLevel,
+    NoiseVoice,
+    NoiseAuto,
+    NoiseSensitivity,
+    Equalizer,
+    Switch(SwitchSetting),
+    Setting(Setting),
+    General(GeneralSetting),
+    RefreshDevices,
 }
 
-fn start(wake: Wake) -> Result<bool> {
+fn change_key(change: &Change) -> Option<ChangeKey> {
+    match change {
+        Change::Noise(NoiseChange::Mode(_)) => Some(ChangeKey::NoiseMode),
+        Change::Noise(NoiseChange::Level(_)) => Some(ChangeKey::NoiseLevel),
+        Change::Noise(NoiseChange::Voice(_)) => Some(ChangeKey::NoiseVoice),
+        Change::Noise(NoiseChange::Automatic(_)) => Some(ChangeKey::NoiseAuto),
+        Change::Noise(NoiseChange::Sensitivity(_)) => Some(ChangeKey::NoiseSensitivity),
+        Change::Equalizer { .. } => Some(ChangeKey::Equalizer),
+        Change::Switch(setting, _) => Some(ChangeKey::Switch(*setting)),
+        Change::Setting(setting, _, _) => Some(ChangeKey::Setting(*setting)),
+        Change::General(setting, _) => Some(ChangeKey::General(*setting)),
+        Change::RefreshDevices => Some(ChangeKey::RefreshDevices),
+        Change::Playback(_) | Change::Device { .. } | Change::PowerOff => None,
+    }
+}
+
+#[derive(Default)]
+struct ChangeQueue {
+    items: VecDeque<Change>,
+}
+
+impl ChangeQueue {
+    fn push(&mut self, change: Change) -> bool {
+        if let Some(key) = change_key(&change)
+            && let Some(slot) = self
+                .items
+                .iter_mut()
+                .find(|existing| change_key(existing) == Some(key))
+        {
+            *slot = change;
+            return true;
+        }
+        if self.items.len() >= MAX_PENDING_CHANGES {
+            return false;
+        }
+        self.items.push_back(change);
+        true
+    }
+
+    fn pop(&mut self) -> Option<Change> {
+        self.items.pop_front()
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+fn start(wake: Option<Wake>) -> Result<bool> {
     let Some(_instance) = tray::single_instance(tray::WINDOW_CLASS, tray::OPEN_MESSAGE)? else {
         return Ok(false);
     };
@@ -94,25 +189,25 @@ fn start(wake: Wake) -> Result<bool> {
         ),
     };
     let (queue, incoming) = mpsc::channel();
-    let events = EventSender { queue, wake };
+    let events = EventHub::new(queue, wake);
     let mut tray = Tray::new()?;
     let mut error = load_error;
     if let Err(err) = tray.set_shortcuts(&preferences.shortcuts) {
-        error = Some(format!("Couldn’t register saved shortcuts. {err}"));
+        error.get_or_insert_with(|| format!("Couldn’t register saved shortcuts. {err}"));
     }
 
-    let worker_events = events.clone();
-    let sender = match session::start(move |event| worker_events.post(AppEvent::Session(event))) {
-        Ok(sender) => Some(sender),
+    let worker_events = Arc::clone(&events);
+    let worker = match session::start(move |event| worker_events.post(AppEvent::Session(event))) {
+        Ok(worker) => Some(worker),
         Err(err) => {
-            error = Some(format!("Couldn’t start the Bluetooth worker. {err}"));
+            error.get_or_insert_with(|| format!("Couldn’t start the Bluetooth worker. {err}"));
             None
         }
     };
 
     let mut app = App {
+        worker,
         tray,
-        sender,
         incoming,
         connection: Connection::Offline,
         headsets: Vec::new(),
@@ -124,12 +219,12 @@ fn start(wake: Wake) -> Result<bool> {
         auto_connect: true,
         current: None,
         alerts: BatteryAlerts::default(),
-        next_noise: None,
+        pending_changes: ChangeQueue::default(),
         anchor: None,
         _instance,
     };
 
-    if app.sender.is_some() {
+    if app.worker.is_some() {
         app.scan();
     }
     app.update_tray();
@@ -139,19 +234,32 @@ fn start(wake: Wake) -> Result<bool> {
     Ok(true)
 }
 
+fn set_wake(wake: Option<Wake>) -> Result<()> {
+    EVENTS.with(|events| {
+        let events = events.borrow();
+        let hub = events.as_ref().ok_or("Headphone Control is not running.")?;
+        hub.set_wake(wake);
+        Ok(())
+    })
+}
+
 fn stop() {
-    EVENTS.take();
+    // Disarm wake notifications BEFORE joining the Bluetooth worker so the host
+    // delegate can never be invoked after shutdown starts.
+    if let Some(hub) = EVENTS.take() {
+        hub.shutdown();
+    }
     if let Some(mut app) = APP.take() {
-        if let Some(sender) = app.sender.take() {
-            let _ = sender.try_send(Command::Close);
+        if let Some(mut worker) = app.worker.take() {
+            worker.stop();
         }
         drop(app);
     }
 }
 
 struct App {
-    // Drop the session sender and tray before the instance mutex guard.
-    sender: Option<SyncSender<Command>>,
+    // Drop the session worker (joining its thread) and tray before the instance mutex guard.
+    worker: Option<Worker>,
     tray: Tray,
     incoming: mpsc::Receiver<AppEvent>,
     connection: Connection,
@@ -164,17 +272,13 @@ struct App {
     auto_connect: bool,
     current: Option<u64>,
     alerts: BatteryAlerts,
-    next_noise: Option<NoiseChange>,
+    pending_changes: ChangeQueue,
     anchor: Option<RECT>,
     _instance: InstanceGuard,
 }
 
 impl App {
-    fn drain(
-        &mut self,
-        actions: &mut Vec<&'static str>,
-        notifications: &mut Vec<NotificationPayload>,
-    ) -> bool {
+    fn drain(&mut self, actions: &mut Vec<&'static str>) -> bool {
         let mut state_changed = false;
         while let Ok(event) = self.incoming.try_recv() {
             match event {
@@ -184,7 +288,7 @@ impl App {
                     }
                 }
                 AppEvent::Session(session_event) => {
-                    self.on_session_event(session_event, notifications);
+                    self.on_session_event(session_event);
                     state_changed = true;
                 }
             }
@@ -234,11 +338,12 @@ impl App {
                 false
             }
             TrayEvent::ThemeChanged => {
-                self.tray.redraw_for_theme();
+                self.tray.refresh_appearance();
                 false
             }
             TrayEvent::LayoutChanged => {
                 self.anchor = None;
+                self.tray.refresh_appearance();
                 actions.push("layout_changed");
                 false
             }
@@ -249,7 +354,7 @@ impl App {
         }
     }
 
-    fn on_session_event(&mut self, event: Event, notifications: &mut Vec<NotificationPayload>) {
+    fn on_session_event(&mut self, event: Event) {
         match event {
             Event::Scanned(headsets) => {
                 self.headsets = headsets;
@@ -302,28 +407,23 @@ impl App {
                 if let Some(alert) = alert {
                     let (title, body) = match alert {
                         BatteryAlert::Low(level) => (
-                            "Headphone battery low".into(),
+                            "Headphone battery low",
                             format!("WH-1000XM6 has {level}% battery remaining."),
                         ),
                         BatteryAlert::Full => (
-                            "Headphones charged".into(),
-                            "WH-1000XM6 is fully charged.".into(),
+                            "Headphones charged",
+                            "WH-1000XM6 is fully charged.".to_owned(),
                         ),
                     };
-                    notifications.push(NotificationPayload {
-                        title,
-                        body,
-                        sound: self.preferences.notification_sound,
-                    });
+                    self.tray
+                        .notify_balloon(title, &body, self.preferences.notification_sound);
                 }
             }
             Event::Synced => self.syncing = false,
             Event::Finished(error) => {
                 self.busy = false;
                 self.error = error;
-                if let Some(change) = self.next_noise.take() {
-                    self.change(Change::Noise(change));
-                }
+                self.flush_pending_changes();
             }
             Event::Closed(error) => self.reset(Connection::Offline, error),
             Event::Retrying(error) => {
@@ -345,7 +445,7 @@ impl App {
         self.state = Arc::default();
         self.busy = false;
         self.syncing = false;
-        self.next_noise = None;
+        self.pending_changes.clear();
         self.error = error;
     }
 
@@ -359,9 +459,9 @@ impl App {
 
     fn send(&mut self, command: Command) -> bool {
         if self
-            .sender
+            .worker
             .as_ref()
-            .is_some_and(|sender| sender.try_send(command).is_ok())
+            .is_some_and(|worker| worker.try_send(command).is_ok())
         {
             self.error = None;
             true
@@ -377,10 +477,34 @@ impl App {
         }
     }
 
+    fn resolve_connect_target(&self, address: Option<u64>) -> Option<Headset> {
+        if let Some(address) = address {
+            return Some(
+                self.headsets
+                    .iter()
+                    .find(|headset| headset.address == address)
+                    .copied()
+                    .unwrap_or(Headset {
+                        address,
+                        connected: false,
+                    }),
+            );
+        }
+        self.preferences
+            .preferred_headset
+            .and_then(|preferred| {
+                self.headsets
+                    .iter()
+                    .find(|headset| headset.address == preferred)
+                    .copied()
+            })
+            .or_else(|| self.headsets.first().copied())
+    }
+
     fn connect(&mut self, headset: Headset) {
         if !matches!(
             self.connection,
-            Connection::Offline | Connection::Reconnecting
+            Connection::Offline | Connection::Reconnecting | Connection::Searching
         ) {
             return;
         }
@@ -393,13 +517,16 @@ impl App {
             if self.preferences.preferred_headset != Some(headset.address) {
                 let mut next = self.preferences.clone();
                 next.preferred_headset = Some(headset.address);
-                let _ = self.apply_preferences(next);
+                if let Err(err) = self.apply_preferences(next) {
+                    self.error = Some(format!("Connected, but couldn’t save preferences. {err}"));
+                }
             }
         }
     }
 
     fn disconnect(&mut self) {
         if self.send(Command::Close) {
+            self.pending_changes.clear();
             self.connection = Connection::Closing;
         }
     }
@@ -418,11 +545,24 @@ impl App {
             return;
         }
         if self.busy {
-            if let Change::Noise(change) = change {
-                self.next_noise = Some(change);
+            if !self.pending_changes.push(change) {
+                self.error = Some("Too many pending commands. Wait a moment and try again.".into());
             }
             return;
         }
+        self.dispatch_change(change);
+    }
+
+    fn flush_pending_changes(&mut self) {
+        while !self.busy
+            && self.connection == Connection::Connected
+            && let Some(next) = self.pending_changes.pop()
+        {
+            self.dispatch_change(next);
+        }
+    }
+
+    fn dispatch_change(&mut self, change: Change) {
         if let Change::Noise(NoiseChange::Mode(mode)) = change
             && self.state.noise.is_some_and(|noise| noise.mode == mode)
         {
@@ -461,5 +601,46 @@ impl App {
         self.preferences = next;
         self.error = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::NoiseMode;
+
+    #[test]
+    fn change_queue_coalesces_matching_keys_and_preserves_distinct_commands() {
+        let mut queue = ChangeQueue::default();
+        assert!(queue.push(Change::Noise(NoiseChange::Mode(NoiseMode::Ambient))));
+        assert!(queue.push(Change::Noise(NoiseChange::Level(10))));
+        assert!(queue.push(Change::Switch(SwitchSetting::Dsee, true)));
+        assert!(queue.push(Change::Noise(NoiseChange::Level(18))));
+        assert!(queue.push(Change::Switch(SwitchSetting::Dsee, false)));
+
+        assert!(matches!(
+            queue.pop(),
+            Some(Change::Noise(NoiseChange::Mode(NoiseMode::Ambient)))
+        ));
+        assert!(matches!(
+            queue.pop(),
+            Some(Change::Noise(NoiseChange::Level(18)))
+        ));
+        assert!(matches!(
+            queue.pop(),
+            Some(Change::Switch(SwitchSetting::Dsee, false))
+        ));
+        assert!(queue.pop().is_none());
+    }
+
+    #[test]
+    fn change_queue_enforces_capacity_instead_of_unbounded_growth() {
+        let mut queue = ChangeQueue::default();
+        for _ in 0..MAX_PENDING_CHANGES {
+            assert!(queue.push(Change::Playback(crate::protocol::PlaybackAction::Next)));
+        }
+        assert!(!queue.push(Change::Playback(crate::protocol::PlaybackAction::Next)));
+        queue.clear();
+        assert!(queue.pop().is_none());
     }
 }

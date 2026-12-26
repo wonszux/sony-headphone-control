@@ -5,40 +5,47 @@ namespace HeadphoneControl.Pages;
 
 public sealed partial class SettingsPage : UserControl
 {
-    private readonly Action onCommandInvoked;
+    private readonly HeadphoneState state;
     private readonly Action onPreviewFlyout;
     private readonly Action onQuitRequested;
-    private PreferencesDto? currentPrefs;
-    private bool updatingUi;
+    private bool syncing;
 
-    internal SettingsPage(Action onCommandInvoked, Action onPreviewFlyout, Action onQuitRequested)
+    internal SettingsPage(HeadphoneState state, Action onPreviewFlyout, Action onQuitRequested)
     {
-        this.onCommandInvoked = onCommandInvoked;
+        this.state = state;
         this.onPreviewFlyout = onPreviewFlyout;
         this.onQuitRequested = onQuitRequested;
-        updatingUi = true;
+        syncing = true;
         InitializeComponent();
 
         PopulateAlertCombo(AlertFirstCombo);
         PopulateAlertCombo(AlertSecondCombo);
         PopulateAlertCombo(AlertThirdCombo);
-        updatingUi = false;
+        syncing = false;
+
+        SyncPreferences(state.Preferences);
+        state.SnapshotApplied += OnSnapshotApplied;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        state.SnapshotApplied -= OnSnapshotApplied;
+        Unloaded -= OnUnloaded;
     }
 
     private static void PopulateAlertCombo(ComboBox combo)
     {
-        combo.Items.Add(new ComboBoxItem { Content = "Disabled", Tag = 0 });
+        combo.Items.Add(new ComboBoxItem { Content = "Disabled", Tag = "0" });
         for (int level = 5; level <= 50; level += 5)
-        {
-            combo.Items.Add(new ComboBoxItem { Content = $"{level}%", Tag = level });
-        }
+            combo.Items.Add(new ComboBoxItem { Content = $"{level}%", Tag = level.ToString() });
     }
 
-    internal void ApplySnapshot(Snapshot state)
+    private void OnSnapshotApplied(Snapshot snapshot) => SyncPreferences(snapshot.Preferences);
+
+    private void SyncPreferences(PreferencesDto prefs)
     {
-        var prefs = state.Preferences;
-        currentPrefs = prefs;
-        updatingUi = true;
+        syncing = true;
         try
         {
             CloseToTraySwitch.IsOn = prefs.CloseToTray;
@@ -47,7 +54,8 @@ public sealed partial class SettingsPage : UserControl
             SoundSwitch.IsOn = prefs.NotificationSound;
             FullChargeSwitch.IsOn = prefs.FullCharge;
 
-            SelectTheme(prefs.Theme);
+            string theme = string.IsNullOrEmpty(prefs.Theme) ? "system" : prefs.Theme;
+            ThemeHelper.SelectComboByTag(ThemeCombo, theme, fallbackIndex: 0);
 
             if (!ShortcutAncBox.FocusState.HasFlag(FocusState.Keyboard))
                 ShortcutAncBox.Text = prefs.Shortcuts.Length > 0 ? prefs.Shortcuts[0] : "";
@@ -56,95 +64,55 @@ public sealed partial class SettingsPage : UserControl
             if (!ShortcutOffBox.FocusState.HasFlag(FocusState.Keyboard))
                 ShortcutOffBox.Text = prefs.Shortcuts.Length > 2 ? prefs.Shortcuts[2] : "";
 
-            SelectAlertLevel(AlertFirstCombo, prefs.LowBattery.Length > 0 ? prefs.LowBattery[0] : 20);
-            SelectAlertLevel(AlertSecondCombo, prefs.LowBattery.Length > 1 ? prefs.LowBattery[1] : 10);
-            SelectAlertLevel(AlertThirdCombo, prefs.LowBattery.Length > 2 ? prefs.LowBattery[2] : 5);
+            ThemeHelper.SelectComboByTag(AlertFirstCombo, (prefs.LowBattery.Length > 0 ? prefs.LowBattery[0] : 20).ToString(), fallbackIndex: 0);
+            ThemeHelper.SelectComboByTag(AlertSecondCombo, (prefs.LowBattery.Length > 1 ? prefs.LowBattery[1] : 10).ToString(), fallbackIndex: 0);
+            ThemeHelper.SelectComboByTag(AlertThirdCombo, (prefs.LowBattery.Length > 2 ? prefs.LowBattery[2] : 5).ToString(), fallbackIndex: 0);
         }
         finally
         {
-            updatingUi = false;
+            syncing = false;
         }
-    }
-
-    private void SelectTheme(string? theme)
-    {
-        string target = string.IsNullOrEmpty(theme) ? "system" : theme;
-        for (int i = 0; i < ThemeCombo.Items.Count; i++)
-        {
-            if (ThemeCombo.Items[i] is ComboBoxItem item && Equals(item.Tag?.ToString(), target))
-            {
-                if (ThemeCombo.SelectedIndex != i)
-                    ThemeCombo.SelectedIndex = i;
-                return;
-            }
-        }
-        ThemeCombo.SelectedIndex = 0;
-    }
-
-    private static void SelectAlertLevel(ComboBox combo, int level)
-    {
-        for (int i = 0; i < combo.Items.Count; i++)
-        {
-            if (combo.Items[i] is ComboBoxItem item && item.Tag is int val && val == level)
-            {
-                if (combo.SelectedIndex != i)
-                    combo.SelectedIndex = i;
-                return;
-            }
-        }
-        combo.SelectedIndex = 0;
     }
 
     private static int ReadAlertLevel(ComboBox combo, int fallback) =>
-        combo.SelectedItem is ComboBoxItem { Tag: int val } ? val : fallback;
+        ThemeHelper.TryGetSelectedIntTag(combo, out int val) ? val : fallback;
 
     private void CommitPreferences(PreferencesDto next)
     {
         SaveErrorBar.IsOpen = false;
-        try
+        if (!state.TryUpdatePreferences(next, out string? error) && error is not null)
         {
-            Native.Run(new { action = "update_preferences", preferences = next });
-            onCommandInvoked();
-        }
-        catch (InvalidOperationException error)
-        {
-            SaveErrorBar.Message = error.Message;
+            SaveErrorBar.Message = error;
             SaveErrorBar.IsOpen = true;
-            if (currentPrefs is not null)
-                onCommandInvoked();
         }
     }
 
     private void OnPreferenceToggled(object sender, RoutedEventArgs args)
     {
-        if (updatingUi || currentPrefs is null)
+        if (syncing)
             return;
 
-        var next = currentPrefs with
+        CommitPreferences(state.Preferences with
         {
             CloseToTray = CloseToTraySwitch.IsOn,
             MinimizeToTray = MinimizeToTraySwitch.IsOn,
             Startup = StartupSwitch.IsOn,
             NotificationSound = SoundSwitch.IsOn,
             FullCharge = FullChargeSwitch.IsOn
-        };
-        CommitPreferences(next);
+        });
     }
 
     private void OnThemeChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (updatingUi || currentPrefs is null || ThemeCombo.SelectedItem is not ComboBoxItem { Tag: string theme })
+        if (syncing || ThemeCombo.SelectedItem is not ComboBoxItem { Tag: string theme })
             return;
 
-        CommitPreferences(currentPrefs with { Theme = theme });
+        CommitPreferences(state.Preferences with { Theme = theme });
     }
 
     private void OnApplyShortcutsClicked(object sender, RoutedEventArgs args)
     {
-        if (currentPrefs is null)
-            return;
-
-        var next = currentPrefs with
+        CommitPreferences(state.Preferences with
         {
             Shortcuts =
             [
@@ -152,16 +120,15 @@ public sealed partial class SettingsPage : UserControl
                 ShortcutAmbientBox.Text.Trim(),
                 ShortcutOffBox.Text.Trim()
             ]
-        };
-        CommitPreferences(next);
+        });
     }
 
     private void OnAlertThresholdChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (updatingUi || currentPrefs is null)
+        if (syncing)
             return;
 
-        var next = currentPrefs with
+        CommitPreferences(state.Preferences with
         {
             LowBattery =
             [
@@ -169,8 +136,7 @@ public sealed partial class SettingsPage : UserControl
                 ReadAlertLevel(AlertSecondCombo, 10),
                 ReadAlertLevel(AlertThirdCombo, 5)
             ]
-        };
-        CommitPreferences(next);
+        });
     }
 
     private void OnPreviewFlyoutClicked(object sender, RoutedEventArgs args) => onPreviewFlyout();

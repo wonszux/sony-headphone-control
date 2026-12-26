@@ -1,21 +1,22 @@
-//! Minimal 4-function C ABI bridge for the WinUI 3 host.
+//! Minimal C ABI bridge for the WinUI 3 host.
 //! Pattern adapted from Sonago (MIT License). See NOTICE.
 
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString, c_char},
+    panic::{AssertUnwindSafe, catch_unwind},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{App, Connection, NotificationPayload, Wake, start, stop, with_app};
+use super::{App, Connection, Wake, set_wake, start, stop, with_app};
 use crate::{
     Result,
-    bluetooth::{Headset, address_text},
+    bluetooth::address_text,
     preferences::Preferences,
     protocol::{
-        GeneralSetting, NoiseChange, NoiseMode, PlaybackAction, Setting, SwitchSetting,
+        Battery, GeneralSetting, NoiseChange, NoiseMode, PlaybackAction, Setting, SwitchSetting,
         preset_label,
     },
     session::{Change, DeviceAction},
@@ -29,11 +30,12 @@ enum Command {
     Snapshot,
     Scan,
     Connect {
-        address: u64,
+        #[serde(default)]
+        address: Option<u64>,
     },
     Disconnect,
     SetNoiseMode {
-        mode: NoiseModeDto,
+        mode: NoiseMode,
     },
     SetAmbientLevel {
         level: u8,
@@ -52,25 +54,25 @@ enum Command {
         bands: Option<[i8; 10]>,
     },
     SetSwitch {
-        setting: SwitchSettingDto,
+        setting: SwitchSetting,
         enabled: bool,
     },
     SetSetting {
-        setting: SettingDto,
+        setting: Setting,
         value: u8,
         #[serde(default)]
         secondary: u8,
     },
     SetGeneral {
-        setting: GeneralSettingDto,
+        setting: GeneralSetting,
         enabled: bool,
     },
     Playback {
-        control: PlaybackActionDto,
+        control: PlaybackAction,
     },
     DeviceAction {
         address: String,
-        operation: DeviceActionDto,
+        operation: DeviceAction,
     },
     RefreshDevices,
     PowerOff,
@@ -92,155 +94,6 @@ enum Command {
         watch: bool,
     },
     FocusTray,
-    TrayNotify {
-        title: String,
-        body: String,
-        sound: bool,
-    },
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum NoiseModeDto {
-    Cancel,
-    Ambient,
-    Off,
-}
-
-impl From<NoiseMode> for NoiseModeDto {
-    fn from(value: NoiseMode) -> Self {
-        match value {
-            NoiseMode::Cancel => Self::Cancel,
-            NoiseMode::Ambient => Self::Ambient,
-            NoiseMode::Off => Self::Off,
-        }
-    }
-}
-
-impl From<NoiseModeDto> for NoiseMode {
-    fn from(value: NoiseModeDto) -> Self {
-        match value {
-            NoiseModeDto::Cancel => Self::Cancel,
-            NoiseModeDto::Ambient => Self::Ambient,
-            NoiseModeDto::Off => Self::Off,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SwitchSettingDto {
-    Dsee,
-    SpeakToChat,
-    PauseOnRemoval,
-    HeadGestures,
-}
-
-impl From<SwitchSettingDto> for SwitchSetting {
-    fn from(value: SwitchSettingDto) -> Self {
-        match value {
-            SwitchSettingDto::Dsee => Self::Dsee,
-            SwitchSettingDto::SpeakToChat => Self::SpeakToChat,
-            SwitchSettingDto::PauseOnRemoval => Self::PauseOnRemoval,
-            SwitchSettingDto::HeadGestures => Self::HeadGestures,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SettingDto {
-    Dsee,
-    Speak,
-    SpeakDetails,
-    WearPause,
-    HeadGestures,
-    AutoPower,
-    Upmix,
-    Cinema,
-    BackgroundMusic,
-    NoiseButton,
-    Volume,
-    Codec,
-    Playback,
-    GuidanceVolume,
-}
-
-impl From<SettingDto> for Setting {
-    fn from(value: SettingDto) -> Self {
-        match value {
-            SettingDto::Dsee => Self::Dsee,
-            SettingDto::Speak => Self::Speak,
-            SettingDto::SpeakDetails => Self::SpeakDetails,
-            SettingDto::WearPause => Self::WearPause,
-            SettingDto::HeadGestures => Self::HeadGestures,
-            SettingDto::AutoPower => Self::AutoPower,
-            SettingDto::Upmix => Self::Upmix,
-            SettingDto::Cinema => Self::Cinema,
-            SettingDto::BackgroundMusic => Self::BackgroundMusic,
-            SettingDto::NoiseButton => Self::NoiseButton,
-            SettingDto::Volume => Self::Volume,
-            SettingDto::Codec => Self::Codec,
-            SettingDto::Playback => Self::Playback,
-            SettingDto::GuidanceVolume => Self::GuidanceVolume,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum GeneralSettingDto {
-    Multipoint,
-    TouchPanel,
-    Sidetone,
-}
-
-impl From<GeneralSettingDto> for GeneralSetting {
-    fn from(value: GeneralSettingDto) -> Self {
-        match value {
-            GeneralSettingDto::Multipoint => Self::Multipoint,
-            GeneralSettingDto::TouchPanel => Self::TouchPanel,
-            GeneralSettingDto::Sidetone => Self::Sidetone,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum PlaybackActionDto {
-    Pause,
-    Next,
-    Previous,
-    Play,
-}
-
-impl From<PlaybackActionDto> for PlaybackAction {
-    fn from(value: PlaybackActionDto) -> Self {
-        match value {
-            PlaybackActionDto::Pause => Self::Pause,
-            PlaybackActionDto::Next => Self::Next,
-            PlaybackActionDto::Previous => Self::Previous,
-            PlaybackActionDto::Play => Self::Play,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum DeviceActionDto {
-    Connect,
-    Disconnect,
-    SwitchAudio,
-}
-
-impl From<DeviceActionDto> for DeviceAction {
-    fn from(value: DeviceActionDto) -> Self {
-        match value {
-            DeviceActionDto::Connect => Self::Connect,
-            DeviceActionDto::Disconnect => Self::Disconnect,
-            DeviceActionDto::SwitchAudio => Self::SwitchAudio,
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -251,14 +104,8 @@ struct HeadsetDto {
 }
 
 #[derive(Serialize)]
-struct BatteryDto {
-    level: u8,
-    charging: u8,
-}
-
-#[derive(Serialize)]
 struct NoiseDto {
-    mode: NoiseModeDto,
+    mode: NoiseMode,
     level: u8,
     voice: bool,
     auto_supported: bool,
@@ -304,13 +151,13 @@ struct SnapshotDto {
     error: Option<String>,
     firmware: String,
     headsets: Vec<HeadsetDto>,
-    battery: Option<BatteryDto>,
+    battery: Option<Battery>,
     noise: Option<NoiseDto>,
     eq: Option<EqualizerDto>,
     multipoint: Option<MultipointDto>,
-    switches: BTreeMap<&'static str, bool>,
-    settings: BTreeMap<&'static str, [u8; 2]>,
-    general_settings: BTreeMap<&'static str, bool>,
+    switches: BTreeMap<SwitchSetting, bool>,
+    settings: BTreeMap<Setting, [u8; 2]>,
+    general_settings: BTreeMap<GeneralSetting, bool>,
     listening_available: BTreeMap<u8, bool>,
     power_off: bool,
     preferences: Preferences,
@@ -319,7 +166,6 @@ struct SnapshotDto {
 #[derive(Serialize)]
 struct DrainDto {
     actions: Vec<&'static str>,
-    notifications: Vec<NotificationPayload>,
     state_changed: bool,
 }
 
@@ -341,42 +187,61 @@ fn reply(result: Result<Value>) -> *mut c_char {
             error: Some(err.to_string()),
         },
     };
-    CString::new(serde_json::to_vec(&reply).unwrap())
-        .unwrap()
+    let bytes = serde_json::to_vec(&reply)
+        .unwrap_or_else(|_| br#"{"value":null,"error":"Core serialization failed."}"#.to_vec());
+    CString::new(bytes)
+        .unwrap_or_else(|_| c"{\"value\":null,\"error\":\"Core response contained NUL.\"}".into())
         .into_raw()
 }
 
-// Host calls xm6_start, xm6_invoke, and xm6_stop exclusively on the WinUI dispatcher thread.
+fn ffi_reply(action: impl FnOnce() -> Result<Value>) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(action)) {
+        Ok(result) => reply(result),
+        Err(_) => reply(Err("Internal error in Headphone Control core.".into())),
+    }
+}
+
+// Host calls xm6_start, xm6_set_wake, xm6_invoke, and xm6_stop exclusively on the UI/STA thread.
 #[unsafe(no_mangle)]
 extern "C" fn xm6_start(wake: Option<Wake>) -> *mut c_char {
-    reply((|| {
+    ffi_reply(|| {
         let wake = wake.ok_or("A dispatcher wake callback is required.")?;
-        value(start(wake)?)
-    })())
+        value(start(Some(wake))?)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn xm6_set_wake(wake: Option<Wake>) -> *mut c_char {
+    ffi_reply(|| {
+        set_wake(wake)?;
+        value(())
+    })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn xm6_invoke(command: *const c_char) -> *mut c_char {
-    reply((|| {
+    ffi_reply(|| {
         if command.is_null() {
             return Err("A command is required.".into());
         }
         let command = unsafe { CStr::from_ptr(command) };
         let command = serde_json::from_slice(command.to_bytes())?;
         with_app(|app| app.invoke(command))
-    })())
+    })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn xm6_free(pointer: *mut c_char) {
     if !pointer.is_null() {
-        drop(unsafe { CString::from_raw(pointer) });
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            drop(unsafe { CString::from_raw(pointer) });
+        }));
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn xm6_stop() {
-    stop();
+    let _ = catch_unwind(AssertUnwindSafe(stop));
 }
 
 impl App {
@@ -384,11 +249,9 @@ impl App {
         match command {
             Command::Drain => {
                 let mut actions = Vec::new();
-                let mut notifications = Vec::new();
-                let state_changed = self.drain(&mut actions, &mut notifications);
+                let state_changed = self.drain(&mut actions);
                 value(DrainDto {
                     actions,
-                    notifications,
                     state_changed,
                 })
             }
@@ -398,16 +261,9 @@ impl App {
                 value(())
             }
             Command::Connect { address } => {
-                let headset = self
-                    .headsets
-                    .iter()
-                    .find(|headset| headset.address == address)
-                    .copied()
-                    .unwrap_or(Headset {
-                        address,
-                        connected: false,
-                    });
-                self.connect(headset);
+                if let Some(headset) = self.resolve_connect_target(address) {
+                    self.connect(headset);
+                }
                 value(())
             }
             Command::Disconnect => {
@@ -415,7 +271,7 @@ impl App {
                 value(())
             }
             Command::SetNoiseMode { mode } => {
-                self.change(Change::Noise(NoiseChange::Mode(mode.into())));
+                self.change(Change::Noise(NoiseChange::Mode(mode)));
                 value(())
             }
             Command::SetAmbientLevel { level } => {
@@ -439,7 +295,7 @@ impl App {
                 value(())
             }
             Command::SetSwitch { setting, enabled } => {
-                self.change(Change::Switch(setting.into(), enabled));
+                self.change(Change::Switch(setting, enabled));
                 value(())
             }
             Command::SetSetting {
@@ -447,21 +303,21 @@ impl App {
                 value: v,
                 secondary,
             } => {
-                self.change(Change::Setting(setting.into(), v, secondary));
+                self.change(Change::Setting(setting, v, secondary));
                 value(())
             }
             Command::SetGeneral { setting, enabled } => {
-                self.change(Change::General(setting.into(), enabled));
+                self.change(Change::General(setting, enabled));
                 value(())
             }
             Command::Playback { control } => {
-                self.change(Change::Playback(control.into()));
+                self.change(Change::Playback(control));
                 value(())
             }
             Command::DeviceAction { address, operation } => {
                 self.change(Change::Device {
                     address,
-                    action: operation.into(),
+                    action: operation,
                 });
                 value(())
             }
@@ -504,10 +360,6 @@ impl App {
                 self.tray.focus();
                 value(())
             }
-            Command::TrayNotify { title, body, sound } => {
-                self.tray.notify_balloon(&title, &body, sound);
-                value(())
-            }
         }
     }
 
@@ -523,13 +375,8 @@ impl App {
             })
             .collect();
 
-        let battery = state.battery.map(|b| BatteryDto {
-            level: b.level,
-            charging: b.charging,
-        });
-
         let noise = state.noise.map(|n| NoiseDto {
-            mode: n.mode.into(),
+            mode: n.mode,
             level: n.level,
             voice: n.voice,
             auto_supported: n.auto.is_some(),
@@ -583,48 +430,21 @@ impl App {
             }
         });
 
-        let mut switches = BTreeMap::new();
-        for (name, switch) in [
-            ("dsee", SwitchSetting::Dsee),
-            ("speak_to_chat", SwitchSetting::SpeakToChat),
-            ("pause_on_removal", SwitchSetting::PauseOnRemoval),
-            ("head_gestures", SwitchSetting::HeadGestures),
-        ] {
-            if let Some(enabled) = switch.read(state) {
-                switches.insert(name, enabled);
-            }
-        }
+        let switches = [
+            SwitchSetting::Dsee,
+            SwitchSetting::SpeakToChat,
+            SwitchSetting::PauseOnRemoval,
+            SwitchSetting::HeadGestures,
+        ]
+        .into_iter()
+        .filter_map(|switch| switch.read(state).map(|enabled| (switch, enabled)))
+        .collect();
 
-        let mut settings = BTreeMap::new();
-        for (&setting, &(v, s)) in &state.settings {
-            let key = match setting {
-                Setting::Dsee => "dsee",
-                Setting::Speak => "speak",
-                Setting::SpeakDetails => "speak_details",
-                Setting::WearPause => "wear_pause",
-                Setting::HeadGestures => "head_gestures",
-                Setting::AutoPower => "auto_power",
-                Setting::Upmix => "upmix",
-                Setting::Cinema => "cinema",
-                Setting::BackgroundMusic => "background_music",
-                Setting::NoiseButton => "noise_button",
-                Setting::Volume => "volume",
-                Setting::Codec => "codec",
-                Setting::Playback => "playback",
-                Setting::GuidanceVolume => "guidance_volume",
-            };
-            settings.insert(key, [v, s]);
-        }
-
-        let mut general_settings = BTreeMap::new();
-        for (&setting, &enabled) in &state.general_settings {
-            let key = match setting {
-                GeneralSetting::Multipoint => "multipoint",
-                GeneralSetting::TouchPanel => "touch_panel",
-                GeneralSetting::Sidetone => "sidetone",
-            };
-            general_settings.insert(key, enabled);
-        }
+        let settings = state
+            .settings
+            .iter()
+            .map(|(&setting, &(v, s))| (setting, [v, s]))
+            .collect();
 
         SnapshotDto {
             connection: self.connection,
@@ -633,16 +453,78 @@ impl App {
             error: self.error.clone(),
             firmware: state.firmware.clone(),
             headsets,
-            battery,
+            battery: state.battery,
             noise,
             eq,
             multipoint,
             switches,
             settings,
-            general_settings,
+            general_settings: state.general_settings.clone(),
             listening_available: state.listening_available.clone(),
             power_off: state.power_off,
             preferences: self.preferences.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_bridge_commands_matching_ui_contract() {
+        let samples = [
+            r#"{"action":"drain"}"#,
+            r#"{"action":"snapshot"}"#,
+            r#"{"action":"connect"}"#,
+            r#"{"action":"connect","address":123456}"#,
+            r#"{"action":"set_noise_mode","mode":"cancel"}"#,
+            r#"{"action":"set_ambient_level","level":15}"#,
+            r#"{"action":"set_switch","setting":"speak_to_chat","enabled":true}"#,
+            r#"{"action":"set_setting","setting":"background_music","value":0,"secondary":2}"#,
+            r#"{"action":"set_general","setting":"multipoint","enabled":false}"#,
+            r#"{"action":"playback","control":"play"}"#,
+            r#"{"action":"device_action","address":"00:11:22:33:44:55","operation":"switch_audio"}"#,
+            r#"{"action":"place_flyout","width":360,"height":240}"#,
+        ];
+        for json in samples {
+            let parsed: std::result::Result<Command, _> = serde_json::from_str(json);
+            assert!(parsed.is_ok(), "failed to parse command: {json}");
+        }
+    }
+
+    #[test]
+    fn serializes_setting_map_keys_in_snake_case() {
+        let mut settings = BTreeMap::new();
+        settings.insert(Setting::SpeakDetails, [1u8, 2]);
+        settings.insert(Setting::GuidanceVolume, [255, 0]);
+        let mut switches = BTreeMap::new();
+        switches.insert(SwitchSetting::SpeakToChat, true);
+        let mut general = BTreeMap::new();
+        general.insert(GeneralSetting::TouchPanel, false);
+
+        let json = serde_json::to_value(serde_json::json!({
+            "settings": settings,
+            "switches": switches,
+            "general_settings": general,
+        }))
+        .unwrap();
+        assert_eq!(json["settings"]["speak_details"], serde_json::json!([1, 2]));
+        assert_eq!(
+            json["settings"]["guidance_volume"],
+            serde_json::json!([255, 0])
+        );
+        assert_eq!(json["switches"]["speak_to_chat"], true);
+        assert_eq!(json["general_settings"]["touch_panel"], false);
+    }
+
+    #[test]
+    fn ffi_reply_catches_panics_instead_of_unwinding() {
+        let ptr = ffi_reply(|| panic!("boom"));
+        assert!(!ptr.is_null());
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
+        xm6_free(ptr);
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed["error"].as_str().is_some());
     }
 }

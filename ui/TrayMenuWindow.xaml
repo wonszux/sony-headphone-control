@@ -37,35 +37,42 @@
 
         <Border Height="1" Margin="6,3" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-        <Button x:Name="AncButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAnc"
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAnc"
+                IsEnabled="{x:Bind State.CanChangeNoise, Mode=OneWay}"
                 AutomationProperties.Name="Noise cancelling">
             <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
-                <FontIcon x:Name="AncCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <FontIcon Glyph="&#xE73E;" FontSize="12"
+                          Visibility="{x:Bind State.IsAncSelected, Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="Noise cancelling" />
             </Grid>
         </Button>
-        <Button x:Name="AmbientButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAmbient"
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAmbient"
+                IsEnabled="{x:Bind State.CanChangeNoise, Mode=OneWay}"
                 AutomationProperties.Name="Ambient Sound">
             <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
-                <FontIcon x:Name="AmbientCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <FontIcon Glyph="&#xE73E;" FontSize="12"
+                          Visibility="{x:Bind State.IsAmbientSelected, Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="Ambient Sound" />
             </Grid>
         </Button>
-        <Button x:Name="OffButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectOff"
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="SelectOff"
+                IsEnabled="{x:Bind State.CanChangeNoise, Mode=OneWay}"
                 AutomationProperties.Name="Noise control off">
             <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
-                <FontIcon x:Name="OffCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <FontIcon Glyph="&#xE73E;" FontSize="12"
+                          Visibility="{x:Bind State.IsOffSelected, Mode=OneWay}" />
                 <TextBlock Grid.Column="1" Text="Off" />
             </Grid>
         </Button>
 
         <Border Height="1" Margin="6,3" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-        <Button x:Name="ConnectionButton" Style="{StaticResource TrayMenuButtonStyle}" Click="ToggleConnection"
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="ToggleConnection"
+                IsEnabled="{x:Bind State.TrayConnectionEnabled, Mode=OneWay}"
                 AutomationProperties.Name="Connect or disconnect">
             <StackPanel Orientation="Horizontal" Spacing="10">
-                <FontIcon x:Name="ConnectionIcon" Glyph="&#xE702;" FontSize="14" />
-                <TextBlock x:Name="ConnectionText" Text="Connect" />
+                <FontIcon Glyph="{x:Bind State.TrayConnectionGlyph, Mode=OneWay}" FontSize="14" />
+                <TextBlock Text="{x:Bind State.TrayConnectionLabel, Mode=OneWay}" />
             </StackPanel>
         </Button>
         <Button Style="{StaticResource TrayMenuButtonStyle}" Click="OpenSettings"

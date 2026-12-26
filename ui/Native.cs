@@ -1,10 +1,10 @@
 // Native C ABI bridge to xm6_core.dll and minimal Win32 windowing helpers.
+// Keep this file free of WinRT/WinUI references so headless --background startup never loads WinUI.
 // Bridge and panel framing helpers adapted from Sonago (MIT License). See NOTICE.
 
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Windows.Graphics;
 
 namespace HeadphoneControl;
 
@@ -24,6 +24,9 @@ internal static class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "xm6_start")]
     private static extern nint StartCore(Wake wake);
 
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "xm6_set_wake")]
+    private static extern nint SetWakeCore(Wake? wake);
+
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "xm6_invoke")]
     private static extern nint InvokeCore([MarshalAs(UnmanagedType.LPUTF8Str)] string command);
 
@@ -32,6 +35,41 @@ internal static class Native
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "xm6_stop")]
     internal static extern void Stop();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    internal static extern uint GetCurrentThreadId();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern bool SetProcessWorkingSetSize(nint process, nint minSize, nint maxSize);
+
+    internal static void TrimWorkingSet() => SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Msg
+    {
+        public nint Hwnd;
+        public uint Message;
+        public nuint WParam;
+        public nint LParam;
+        public uint Time;
+        public int PtX;
+        public int PtY;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern bool PostThreadMessageW(uint threadId, uint msg, nuint wParam, nint lParam);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern int GetMessageW(out Msg msg, nint hwnd, uint filterMin, uint filterMax);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern bool TranslateMessage(in Msg msg);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    internal static extern nint DispatchMessageW(in Msg msg);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int MessageBoxW(nint owner, string message, string caption, uint style);
@@ -56,8 +94,6 @@ internal static class Native
         if (SetWindowRgn(window, region, true) == 0)
             DeleteObject(region);
     }
-
-    internal static void ClearPanelClip(nint window) => SetWindowRgn(window, 0, true);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint GetForegroundWindow();
@@ -124,6 +160,7 @@ internal static class Native
     }
 
     internal static bool Start(Wake wake) => Decode<bool>(StartCore(wake));
+    internal static void SetWake(Wake? wake) => Decode<JsonElement>(SetWakeCore(wake));
     internal static T Call<T>(object command) => Decode<T>(InvokeCore(JsonSerializer.Serialize(command, Json)));
     internal static void Run(object command) => Call<JsonElement>(command);
 
@@ -147,8 +184,7 @@ internal static class Native
     private sealed record Reply(JsonElement Value, string? Error);
 }
 
-internal sealed record DrainResult(string[] Actions, NotificationDto[] Notifications, bool StateChanged);
-internal sealed record NotificationDto(string Title, string Body, bool Sound);
+internal sealed record DrainResult(string[] Actions, bool StateChanged);
 internal sealed record HeadsetDto(ulong Address, string AddressText, bool Connected);
 internal sealed record BatteryDto(int Level, int Charging);
 
@@ -239,11 +275,11 @@ internal sealed record WorkArea(int Left, int Top, int Right, int Bottom);
 
 internal sealed record Placement(int X, int Y, int Width, int Height, int Dpi, TaskbarEdge Edge, WorkArea WorkArea)
 {
-    internal PointInt32 Outward => Edge switch
+    internal (int X, int Y) Outward => Edge switch
     {
-        TaskbarEdge.Left => new(-1, 0),
-        TaskbarEdge.Top => new(0, -1),
-        TaskbarEdge.Right => new(1, 0),
-        _ => new(0, 1)
+        TaskbarEdge.Left => (-1, 0),
+        TaskbarEdge.Top => (0, -1),
+        TaskbarEdge.Right => (1, 0),
+        _ => (0, 1)
     };
 }
