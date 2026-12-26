@@ -21,7 +21,28 @@ https://github.com/mos9527/SonyHeadphonesClient
 Copyright (c) mos9527 and contributors
 Copyright (c) 2026 mos9527, Amr Satrio and other contributors
 
-MIT License
+The native Rust-to-WinUI 3 C ABI bridge, system tray placement and outside-click
+handling, rounded Acrylic backdrop compositor (`CompactBackdrop.cs`), and tray
+context menu animation pattern are adapted from Sonago.
+
+Sonago
+https://github.com/newbialywhodis/Sonago
+Copyright (c) 2026 newbialywhodis
+
+WinUIEx is used as a library for transparent WinUI 3 backdrop hosting.
+
+WinUIEx
+https://github.com/dotMorten/WinUIEx
+Copyright (c) 2021 Morten Nielsen
+
+Windows Community Toolkit Controls (SettingsControls and Segmented) are used
+as libraries for native Windows 11 settings cards and segmented controls.
+
+Windows Community Toolkit
+https://github.com/CommunityToolkit/Windows
+Copyright (c) .NET Foundation and Contributors
+
+MIT License (applicable to SonyHeadphonesClient, Sonago, WinUIEx, and Windows Community Toolkit)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -40,7 +61,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-GPUI by Zed Industries and GPUI Kit by Longbridge are used as libraries.
-GPUI Kit's assets include Lucide and Feather icons. See LICENSE-LUCIDE.
-https://github.com/lucide-icons/lucide/blob/main/LICENSE

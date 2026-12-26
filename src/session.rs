@@ -70,21 +70,20 @@ pub(crate) enum Event {
     Error(String),
 }
 
-pub(crate) fn start() -> io::Result<(SyncSender<Command>, async_channel::Receiver<Event>)> {
+pub(crate) fn start(emit: impl Fn(Event) + Send + 'static) -> io::Result<SyncSender<Command>> {
     let (commands, inbox) = mpsc::sync_channel(8);
-    let (outbox, events) = async_channel::bounded(16);
     std::thread::Builder::new()
         .name("sony-rfcomm".into())
-        .spawn(move || supervise(inbox, outbox))?;
-    Ok((commands, events))
+        .spawn(move || supervise(inbox, emit))?;
+    Ok(commands)
 }
 
-fn scan(events: &async_channel::Sender<Event>) {
+fn scan(emit: &impl Fn(Event)) {
     let event = match bluetooth::paired_headsets() {
         Ok(headsets) => Event::Scanned(headsets),
         Err(error) => Event::Error(format!("Can’t read Windows Bluetooth devices. {error}")),
     };
-    let _ = events.send_blocking(event);
+    emit(event);
 }
 
 fn retry_delay(failures: usize) -> Duration {
@@ -92,7 +91,7 @@ fn retry_delay(failures: usize) -> Duration {
     Duration::from_secs(DELAYS[failures.min(DELAYS.len() - 1)])
 }
 
-fn supervise(commands: Receiver<Command>, events: async_channel::Sender<Event>) {
+fn supervise(commands: Receiver<Command>, emit: impl Fn(Event)) {
     let mut pending: Option<(Headset, Instant)> = None;
     let mut failures = 0usize;
     loop {
@@ -112,16 +111,16 @@ fn supervise(commands: Receiver<Command>, events: async_channel::Sender<Event>) 
             },
         };
         match command {
-            Command::Scan => scan(&events),
+            Command::Scan => scan(&emit),
             Command::Resume => {}
             #[cfg(test)]
             Command::DropLink => {}
             Command::Close => {
                 pending = None;
-                let _ = events.send_blocking(Event::Closed(None));
+                emit(Event::Closed(None));
             }
             Command::Change(_) => {
-                let _ = events.send_blocking(Event::Finished(Some(
+                emit(Event::Finished(Some(
                     "Connect the headphones first.".into(),
                 )));
             }
@@ -132,24 +131,22 @@ fn supervise(commands: Receiver<Command>, events: async_channel::Sender<Event>) 
                 if !retry {
                     failures = 0;
                 }
-                if events.send_blocking(Event::Connecting { retry }).is_err() {
-                    return;
-                }
+                emit(Event::Connecting { retry });
                 let result = Session::open(headset).and_then(|mut link| {
                     failures = 0;
-                    link.run(&commands, &events)
+                    link.run(&commands, &emit)
                 });
                 match result {
                     Ok(()) => {
-                        let _ = events.send_blocking(Event::Closed(None));
+                        emit(Event::Closed(None));
                     }
                     Err(error @ Error::Rejected(_)) => {
-                        let _ = events.send_blocking(Event::Closed(Some(error.message())));
+                        emit(Event::Closed(Some(error.message())));
                     }
                     Err(error) => {
                         pending = Some((headset, Instant::now() + retry_delay(failures)));
                         failures = failures.saturating_add(1);
-                        let _ = events.send_blocking(Event::Retrying(error.message()));
+                        emit(Event::Retrying(error.message()));
                     }
                 }
             }
@@ -337,17 +334,13 @@ impl Session {
         Ok(())
     }
 
-    fn run(
-        &mut self,
-        commands: &Receiver<Command>,
-        events: &async_channel::Sender<Event>,
-    ) -> Result<(), Error> {
-        let _ = events.send_blocking(Event::Ready);
+    fn run(&mut self, commands: &Receiver<Command>, emit: &impl Fn(Event)) -> Result<(), Error> {
+        emit(Event::Ready);
         let mut snapshot: Option<Arc<State>> = None;
         let mut send_state = |state: &State| {
             if snapshot.as_deref() != Some(state) {
                 let state = Arc::new(state.clone());
-                let _ = events.send_blocking(Event::State(state.clone()));
+                emit(Event::State(state.clone()));
                 snapshot = Some(state);
             }
         };
@@ -360,11 +353,11 @@ impl Session {
             match commands.try_recv() {
                 Ok(Command::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
                 Ok(Command::Connect(_)) => {
-                    let _ = events.send_blocking(Event::Error(
+                    emit(Event::Error(
                         "Disconnect the current headset before connecting another.".into(),
                     ));
                 }
-                Ok(Command::Scan) => scan(events),
+                Ok(Command::Scan) => scan(emit),
                 Ok(Command::Resume) => {
                     check_link = Instant::now();
                     missed_polls = 0;
@@ -379,7 +372,7 @@ impl Session {
                             return Ok(());
                         }
                         Err(error) => {
-                            let _ = events.send_blocking(Event::Finished(Some(error.message())));
+                            emit(Event::Finished(Some(error.message())));
                         }
                     }
                 }
@@ -390,14 +383,14 @@ impl Session {
                         Ok(()) => None,
                     };
                     send_state(&self.state);
-                    let _ = events.send_blocking(Event::Finished(error));
+                    emit(Event::Finished(error));
                 }
                 Err(TryRecvError::Empty) => {
                     if let Some(query) = reads.pop_front() {
                         self.read_initial(query, &mut reads)?;
                     } else if !synced {
                         synced = true;
-                        let _ = events.send_blocking(Event::Synced);
+                        emit(Event::Synced);
                     } else if Instant::now() >= check_link {
                         let query = self.battery_query.unwrap_or(PROTOCOL_INFO);
                         if self.optional(query)?.is_some() {
@@ -743,23 +736,25 @@ mod tests {
         assert_eq!(retry_delay(usize::MAX), Duration::from_secs(60));
     }
 
-    fn until(events: &async_channel::Receiver<Event>, condition: impl Fn(&Event) -> bool) {
+    fn until(events: &Receiver<Event>, condition: impl Fn(&Event) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
             match events.try_recv() {
                 Ok(event) if condition(&event) => return,
                 Ok(_) => {}
-                Err(async_channel::TryRecvError::Empty) => {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                Err(async_channel::TryRecvError::Closed) => panic!("worker stopped unexpectedly"),
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(25)),
+                Err(TryRecvError::Disconnected) => panic!("worker stopped unexpectedly"),
             }
         }
         panic!("timed out waiting for the worker");
     }
 
     fn reconnect(headset: Headset) {
-        let (commands, events) = start().unwrap();
+        let (tx, events) = mpsc::channel();
+        let commands = start(move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
         commands.send(Command::Connect(headset)).unwrap();
         until(&events, |event| matches!(event, Event::Synced));
         commands.send(Command::Scan).unwrap();

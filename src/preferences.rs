@@ -1,59 +1,68 @@
 use std::{fs, io, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::protocol::Battery;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
     pub(crate) close_to_tray: bool,
     pub(crate) minimize_to_tray: bool,
     pub(crate) startup: bool,
     pub(crate) preferred_headset: Option<u64>,
-    pub(crate) shortcuts: [Shortcut; 3],
+    #[serde(deserialize_with = "deserialize_shortcuts")]
+    pub(crate) shortcuts: [String; 3],
     pub(crate) low_battery: [u8; 3],
     pub(crate) notification_sound: bool,
     pub(crate) full_charge: bool,
+    pub(crate) theme: ThemePreference,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            close_to_tray: false,
+            close_to_tray: true,
             minimize_to_tray: false,
             startup: false,
             preferred_headset: None,
-            shortcuts: [Shortcut::Disabled; 3],
+            shortcuts: [String::new(), String::new(), String::new()],
             low_battery: [20, 10, 5],
             notification_sound: false,
             full_charge: false,
+            theme: ThemePreference::System,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) enum Shortcut {
-    #[default]
-    Disabled,
-    ControlAlt1,
-    ControlAlt2,
-    ControlAlt3,
-    ControlShiftF9,
-    ControlShiftF10,
-    ControlShiftF11,
+fn migrate_shortcut(raw: String) -> String {
+    match raw.trim() {
+        "" | "Disabled" => String::new(),
+        "ControlAlt1" => "Ctrl+Alt+1".into(),
+        "ControlAlt2" => "Ctrl+Alt+2".into(),
+        "ControlAlt3" => "Ctrl+Alt+3".into(),
+        "ControlShiftF9" => "Ctrl+Shift+F9".into(),
+        "ControlShiftF10" => "Ctrl+Shift+F10".into(),
+        "ControlShiftF11" => "Ctrl+Shift+F11".into(),
+        other => other.into(),
+    }
 }
 
-impl Shortcut {
-    pub(crate) const OPTIONS: [(Self, &'static str); 7] = [
-        (Self::Disabled, "Disabled"),
-        (Self::ControlAlt1, "Ctrl + Alt + 1"),
-        (Self::ControlAlt2, "Ctrl + Alt + 2"),
-        (Self::ControlAlt3, "Ctrl + Alt + 3"),
-        (Self::ControlShiftF9, "Ctrl + Shift + F9"),
-        (Self::ControlShiftF10, "Ctrl + Shift + F10"),
-        (Self::ControlShiftF11, "Ctrl + Shift + F11"),
-    ];
+fn deserialize_shortcuts<'de, D>(deserializer: D) -> Result<[String; 3], D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = <[String; 3]>::deserialize(deserializer)?;
+    Ok(raw.map(migrate_shortcut))
 }
 
 fn path() -> io::Result<PathBuf> {
@@ -69,12 +78,15 @@ fn path() -> io::Result<PathBuf> {
 impl Preferences {
     pub(crate) fn load() -> io::Result<Self> {
         match fs::read(path()?) {
-            Ok(data) => serde_json::from_slice::<Self>(&data)
-                .map(|mut settings| {
-                    settings.low_battery = settings.low_battery.map(|value| value.min(50));
-                    settings
-                })
-                .map_err(io::Error::other),
+            Ok(data) => {
+                let slice = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data);
+                serde_json::from_slice::<Self>(slice)
+                    .map(|mut settings| {
+                        settings.low_battery = settings.low_battery.map(|value| value.min(50));
+                        settings
+                    })
+                    .map_err(io::Error::other)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
@@ -87,7 +99,7 @@ impl Preferences {
         }
         let temporary = destination.with_extension("tmp");
         fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
-        crate::windows::replace_file(&temporary, &destination)
+        crate::tray::replace_file(&temporary, &destination)
     }
 }
 
@@ -208,5 +220,12 @@ mod tests {
         );
         assert_eq!(alerts.update(full, &settings), Some(BatteryAlert::Full));
         assert_eq!(alerts.update(full, &settings), None);
+    }
+
+    #[test]
+    fn migrates_legacy_shortcut_enum_names() {
+        let json = r#"{"shortcuts":["ControlAlt1","Disabled","ControlShiftF11"]}"#;
+        let prefs: Preferences = serde_json::from_str(json).unwrap();
+        assert_eq!(prefs.shortcuts, ["Ctrl+Alt+1", "", "Ctrl+Shift+F11"]);
     }
 }

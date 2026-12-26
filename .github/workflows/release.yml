@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Add ARM64 Rust target
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Test Rust core
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+
+      - name: Build portable ZIPs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $dist = Join-Path $env:RUNNER_TEMP 'xm6-release'
+
+          foreach ($runtime in 'win-x64', 'win-arm64') {
+              $name = "headphone-control-$env:GITHUB_REF_NAME-$runtime"
+              $output = Join-Path $dist $name
+              dotnet build ui/HeadphoneControl.csproj -c Release -r $runtime --self-contained `
+                  -p:RestoreLockedMode=true "-p:Version=$version" -p:DebugType=none -o "$output/"
+              foreach ($file in 'headphone-control.exe', 'xm6_core.dll', 'app.ico', 'headphone-control.pri') {
+                  if (!(Test-Path -LiteralPath (Join-Path $output $file) -PathType Leaf)) {
+                      throw "Missing $file in $runtime build"
+                  }
+              }
+
+              Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $output 'LICENSE')
+              Copy-Item -LiteralPath 'NOTICE' -Destination (Join-Path $output 'NOTICE')
+              Compress-Archive -LiteralPath $output -DestinationPath "$output.zip"
+          }
+
+      - name: Build Inno Setup installers
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dist = Join-Path $env:RUNNER_TEMP 'xm6-release'
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+              choco install innosetup --no-progress -y
+              $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          foreach ($arch in 'x64', 'arm64') {
+              $name = "headphone-control-$env:GITHUB_REF_NAME-win-$arch"
+              $appDir = Join-Path $dist $name
+              $redistName = "vc_redist.$arch.exe"
+              $redist = Join-Path $env:RUNNER_TEMP $redistName
+              Invoke-WebRequest -Uri "https://aka.ms/vc14/$redistName" -OutFile $redist
+              $signature = Get-AuthenticodeSignature -LiteralPath $redist
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+                  throw "$redistName failed Microsoft signature verification."
+              }
+
+              & $iscc "/DAppVersion=$version" "/DAppArch=$arch" "/DAppDir=$appDir" "/DRedistPath=$redist" `
+                  "/O$dist" installer/headphone-control.iss
+              if (!(Test-Path -LiteralPath (Join-Path $dist "$name-setup.exe") -PathType Leaf)) {
+                  throw "Missing Inno Setup installer for $arch."
+              }
+          }
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'xm6-release'
+          $assets = foreach ($arch in 'x64', 'arm64') {
+              $name = "headphone-control-$env:GITHUB_REF_NAME-win-$arch"
+              Join-Path $dist "$name-setup.exe"
+              Join-Path $dist "$name.zip"
+          }
+          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --generate-notes

@@ -1,0 +1,157 @@
+<UserControl
+    x:Class="HeadphoneControl.Pages.SoundPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <StackPanel Spacing="20">
+        <TextBlock x:Name="OfflineNotice"
+                   Text="Connect your headphones to adjust equalizer and listening effects."
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   Visibility="Collapsed" />
+
+        <StackPanel x:Name="ConnectedPanel" Spacing="20" Visibility="Collapsed">
+            <!-- Equalizer section -->
+            <StackPanel Spacing="6">
+                <TextBlock Text="Equalizer" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,2" />
+                <TextBlock x:Name="EqUnavailableText"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Visibility="Collapsed" />
+
+                <StackPanel x:Name="EqPanel" Spacing="4">
+                    <controls:SettingsCard Header="Preset" Description="10 bands · ±6 dB">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE9E9;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ComboBox x:Name="PresetCombo" MinWidth="170"
+                                  SelectionChanged="OnPresetChanged"
+                                  AutomationProperties.Name="Equalizer preset" />
+                    </controls:SettingsCard>
+
+                    <!-- 10-band curve editor -->
+                    <Border x:Name="EqCurveCard"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{ThemeResource ControlCornerRadius}"
+                            Padding="16,16,16,14"
+                            Visibility="Collapsed">
+                        <StackPanel Spacing="14">
+                            <Grid x:Name="BandsGrid" ColumnSpacing="4" />
+
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock x:Name="CurveStatusText" VerticalAlignment="Center"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="FlattenButton" Content="Flatten" Click="OnFlattenClicked" />
+                                    <Button x:Name="DiscardButton" Content="Discard" Click="OnDiscardClicked"
+                                            Visibility="Collapsed" />
+                                    <Button x:Name="ApplyCurveButton" Content="Apply curve"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Click="OnApplyCurveClicked" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Fallback when preset hides band values -->
+                    <controls:SettingsCard x:Name="StartFromFlatCard"
+                                           Header="Custom curve"
+                                           Description="This preset doesn’t report band values. Start a custom curve from flat."
+                                           Visibility="Collapsed">
+                        <Button x:Name="StartFromFlatButton" Content="Start from flat" Click="OnStartFromFlatClicked" />
+                    </controls:SettingsCard>
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Listening effects -->
+            <StackPanel x:Name="EffectsSection" Spacing="4" Visibility="Collapsed">
+                <TextBlock Text="Listening effects" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+
+                <controls:SettingsCard x:Name="SpeakSensitivityCard" Header="Voice detection"
+                                       Description="Speak-to-Chat microphone sensitivity"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE720;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ComboBox x:Name="SpeakSensitivityCombo" MinWidth="160"
+                              SelectionChanged="OnSpeakSensitivityChanged"
+                              AutomationProperties.Name="Voice detection sensitivity">
+                        <ComboBoxItem Content="Automatic" Tag="0" />
+                        <ComboBoxItem Content="High" Tag="1" />
+                        <ComboBoxItem Content="Low" Tag="2" />
+                    </ComboBox>
+                </controls:SettingsCard>
+
+                <controls:SettingsCard x:Name="SpeakResumeCard" Header="Resume audio"
+                                       Description="Time before playback resumes after speaking"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE823;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ComboBox x:Name="SpeakResumeCombo" MinWidth="160"
+                              SelectionChanged="OnSpeakResumeChanged"
+                              AutomationProperties.Name="Speak-to-Chat resume delay">
+                        <ComboBoxItem Content="Short delay" Tag="0" />
+                        <ComboBoxItem Content="Medium delay" Tag="1" />
+                        <ComboBoxItem Content="Long delay" Tag="2" />
+                        <ComboBoxItem Content="Manually" Tag="3" />
+                    </ComboBox>
+                </controls:SettingsCard>
+
+                <controls:SettingsCard x:Name="SpatialUpmixCard" Header="Spatial upmix"
+                                       Description="Virtual surround processing for stereo audio"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE7F5;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ComboBox x:Name="SpatialUpmixCombo" MinWidth="160"
+                              SelectionChanged="OnSpatialUpmixChanged"
+                              AutomationProperties.Name="Spatial upmix">
+                        <ComboBoxItem Content="Off" Tag="0" />
+                        <ComboBoxItem Content="Cinema" Tag="1" />
+                        <ComboBoxItem Content="Game" Tag="2" />
+                        <ComboBoxItem Content="Music" Tag="3" />
+                    </ComboBox>
+                </controls:SettingsCard>
+
+                <controls:SettingsCard x:Name="CinemaCard" Header="Cinema upmix"
+                                       Description="Spatial sound for movies"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8B2;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ToggleSwitch x:Name="CinemaSwitch" OnContent="On" OffContent="Off"
+                                  Toggled="OnCinemaToggled"
+                                  AutomationProperties.Name="Cinema upmix" />
+                </controls:SettingsCard>
+
+                <controls:SettingsCard x:Name="BackgroundMusicCard" Header="Background music"
+                                       Description="Make audio sound like it’s playing around you"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xEC4F;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ToggleSwitch x:Name="BackgroundMusicSwitch" OnContent="On" OffContent="Off"
+                                  Toggled="OnBackgroundMusicToggled"
+                                  AutomationProperties.Name="Background music" />
+                </controls:SettingsCard>
+
+                <controls:SettingsCard x:Name="BackgroundRoomCard" Header="Room size"
+                                       Visibility="Collapsed">
+                    <controls:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </controls:SettingsCard.HeaderIcon>
+                    <ComboBox x:Name="BackgroundRoomCombo" MinWidth="160"
+                              SelectionChanged="OnBackgroundRoomChanged"
+                              AutomationProperties.Name="Background music room size">
+                        <ComboBoxItem Content="Small" Tag="0" />
+                        <ComboBoxItem Content="Medium" Tag="1" />
+                        <ComboBoxItem Content="Large" Tag="2" />
+                    </ComboBox>
+                </controls:SettingsCard>
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

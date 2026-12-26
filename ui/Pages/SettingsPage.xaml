@@ -1,0 +1,161 @@
+<UserControl
+    x:Class="HeadphoneControl.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls">
+
+    <StackPanel Spacing="20">
+        <InfoBar x:Name="SaveErrorBar" Severity="Error" IsClosable="True" IsOpen="False" />
+
+        <!-- Background & system tray -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Background &amp; system tray" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+
+            <controls:SettingsCard Header="Close to tray"
+                                   Description="Keep the control connection and tray icon running when closing this window">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8BB;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="CloseToTraySwitch" OnContent="On" OffContent="Off"
+                              Toggled="OnPreferenceToggled"
+                              AutomationProperties.Name="Close to tray" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Minimize to tray"
+                                   Description="Hide the main window into the notification area when minimized">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE921;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="MinimizeToTraySwitch" OnContent="On" OffContent="Off"
+                              Toggled="OnPreferenceToggled"
+                              AutomationProperties.Name="Minimize to tray" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Start with Windows"
+                                   Description="Launch automatically in the notification area at sign-in">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7E8;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="StartupSwitch" OnContent="On" OffContent="Off"
+                              Toggled="OnPreferenceToggled"
+                              AutomationProperties.Name="Start with Windows" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Quick controls flyout"
+                                   Description="Preview the tray flyout anchored to the taskbar">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE700;" />
+                </controls:SettingsCard.HeaderIcon>
+                <Button Content="Open flyout" Click="OnPreviewFlyoutClicked" />
+            </controls:SettingsCard>
+        </StackPanel>
+
+        <!-- Appearance -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Appearance" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+
+            <controls:SettingsCard Header="App theme"
+                                   Description="Choose which app theme to display">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE790;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="ThemeCombo" MinWidth="160"
+                          SelectionChanged="OnThemeChanged"
+                          AutomationProperties.Name="App theme">
+                    <ComboBoxItem Content="Use system setting" Tag="system" />
+                    <ComboBoxItem Content="Light" Tag="light" />
+                    <ComboBoxItem Content="Dark" Tag="dark" />
+                </ComboBox>
+            </controls:SettingsCard>
+        </StackPanel>
+
+        <!-- Global shortcuts -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Global shortcuts" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+
+            <controls:SettingsExpander Header="Noise control hotkeys"
+                                       Description="Switch listening modes from any app (e.g. Ctrl+Alt+1 or Ctrl+Shift+F9)"
+                                       IsExpanded="True">
+                <controls:SettingsExpander.HeaderIcon>
+                    <FontIcon Glyph="&#xE765;" />
+                </controls:SettingsExpander.HeaderIcon>
+                <controls:SettingsExpander.Items>
+                    <controls:SettingsCard Header="Noise cancelling">
+                        <TextBox x:Name="ShortcutAncBox" Width="180" PlaceholderText="Off"
+                                 AutomationProperties.Name="Noise cancelling global shortcut" />
+                    </controls:SettingsCard>
+                    <controls:SettingsCard Header="Ambient Sound">
+                        <TextBox x:Name="ShortcutAmbientBox" Width="180" PlaceholderText="Off"
+                                 AutomationProperties.Name="Ambient Sound global shortcut" />
+                    </controls:SettingsCard>
+                    <controls:SettingsCard Header="Noise control off">
+                        <TextBox x:Name="ShortcutOffBox" Width="180" PlaceholderText="Off"
+                                 AutomationProperties.Name="Noise control off global shortcut" />
+                    </controls:SettingsCard>
+                    <controls:SettingsCard Description="Use Ctrl, Alt, Shift, or Win with A–Z, 0–9, or F1–F12. Leave blank to disable.">
+                        <Button Content="Apply shortcuts" Style="{StaticResource AccentButtonStyle}"
+                                Click="OnApplyShortcutsClicked" />
+                    </controls:SettingsCard>
+                </controls:SettingsExpander.Items>
+            </controls:SettingsExpander>
+        </StackPanel>
+
+        <!-- Battery notifications -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Battery notifications" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+
+            <controls:SettingsCard Header="First low-battery alert">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xEA8F;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="AlertFirstCombo" MinWidth="130" SelectionChanged="OnAlertThresholdChanged"
+                          AutomationProperties.Name="First low battery alert threshold" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Second low-battery alert">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xEA8F;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="AlertSecondCombo" MinWidth="130" SelectionChanged="OnAlertThresholdChanged"
+                          AutomationProperties.Name="Second low battery alert threshold" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Third low-battery alert">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xEA8F;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ComboBox x:Name="AlertThirdCombo" MinWidth="130" SelectionChanged="OnAlertThresholdChanged"
+                          AutomationProperties.Name="Third low battery alert threshold" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Play notification sounds">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE767;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="SoundSwitch" OnContent="On" OffContent="Off"
+                              Toggled="OnPreferenceToggled"
+                              AutomationProperties.Name="Play notification sounds" />
+            </controls:SettingsCard>
+
+            <controls:SettingsCard Header="Notify when fully charged">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xEBAB;" />
+                </controls:SettingsCard.HeaderIcon>
+                <ToggleSwitch x:Name="FullChargeSwitch" OnContent="On" OffContent="Off"
+                              Toggled="OnPreferenceToggled"
+                              AutomationProperties.Name="Notify when fully charged" />
+            </controls:SettingsCard>
+        </StackPanel>
+
+        <!-- App lifecycle -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Application" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+            <controls:SettingsCard Header="Headphone Control" Description="Sony WH-1000XM6 companion for Windows 11">
+                <controls:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7F6;" />
+                </controls:SettingsCard.HeaderIcon>
+                <Button Content="Quit application" Click="OnQuitClicked" />
+            </controls:SettingsCard>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

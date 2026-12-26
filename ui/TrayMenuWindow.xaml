@@ -1,0 +1,95 @@
+<Window
+    x:Class="HeadphoneControl.TrayMenuWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Headphone Control menu">
+    <Window.SystemBackdrop>
+        <DesktopAcrylicBackdrop />
+    </Window.SystemBackdrop>
+
+    <StackPanel x:Name="Root" MinWidth="212" Padding="4" Spacing="1"
+                Background="Transparent" TabFocusNavigation="Cycle" XYFocusKeyboardNavigation="Enabled">
+        <StackPanel.Resources>
+            <Style x:Key="TrayMenuButtonStyle" TargetType="Button">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="KeyboardAcceleratorPlacementMode" Value="Hidden" />
+            </Style>
+        </StackPanel.Resources>
+        <StackPanel.KeyboardAccelerators>
+            <KeyboardAccelerator Key="Escape" Invoked="DismissWithKeyboard" />
+        </StackPanel.KeyboardAccelerators>
+
+        <Button x:Name="OpenButton" Style="{StaticResource TrayMenuButtonStyle}" Click="Open"
+                AutomationProperties.Name="Open Headphone Control">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <FontIcon Glyph="&#xE7F6;" FontSize="14" />
+                <TextBlock Text="Open Headphone Control" />
+            </StackPanel>
+            <Button.KeyboardAccelerators>
+                <KeyboardAccelerator Key="O" />
+            </Button.KeyboardAccelerators>
+        </Button>
+
+        <Border Height="1" Margin="6,3" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+        <Button x:Name="AncButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAnc"
+                AutomationProperties.Name="Noise cancelling">
+            <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
+                <FontIcon x:Name="AncCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <TextBlock Grid.Column="1" Text="Noise cancelling" />
+            </Grid>
+        </Button>
+        <Button x:Name="AmbientButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectAmbient"
+                AutomationProperties.Name="Ambient Sound">
+            <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
+                <FontIcon x:Name="AmbientCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <TextBlock Grid.Column="1" Text="Ambient Sound" />
+            </Grid>
+        </Button>
+        <Button x:Name="OffButton" Style="{StaticResource TrayMenuButtonStyle}" Click="SelectOff"
+                AutomationProperties.Name="Noise control off">
+            <Grid ColumnDefinitions="18,*" ColumnSpacing="8">
+                <FontIcon x:Name="OffCheck" Glyph="&#xE73E;" FontSize="12" Visibility="Collapsed" />
+                <TextBlock Grid.Column="1" Text="Off" />
+            </Grid>
+        </Button>
+
+        <Border Height="1" Margin="6,3" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+        <Button x:Name="ConnectionButton" Style="{StaticResource TrayMenuButtonStyle}" Click="ToggleConnection"
+                AutomationProperties.Name="Connect or disconnect">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <FontIcon x:Name="ConnectionIcon" Glyph="&#xE702;" FontSize="14" />
+                <TextBlock x:Name="ConnectionText" Text="Connect" />
+            </StackPanel>
+        </Button>
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="OpenSettings"
+                AutomationProperties.Name="Settings">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <FontIcon Glyph="&#xE713;" FontSize="14" />
+                <TextBlock Text="Settings" />
+            </StackPanel>
+            <Button.KeyboardAccelerators>
+                <KeyboardAccelerator Key="S" />
+            </Button.KeyboardAccelerators>
+        </Button>
+
+        <Border Height="1" Margin="6,3" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+        <Button Style="{StaticResource TrayMenuButtonStyle}" Click="Exit"
+                AutomationProperties.Name="Quit">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <FontIcon Glyph="&#xE7E8;" FontSize="14" />
+                <TextBlock Text="Quit" />
+            </StackPanel>
+            <Button.KeyboardAccelerators>
+                <KeyboardAccelerator Key="X" />
+            </Button.KeyboardAccelerators>
+        </Button>
+    </StackPanel>
+</Window>

@@ -1,1 +1,4 @@
 target/
+ui/bin/
+ui/obj/
+*.user

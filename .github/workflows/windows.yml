@@ -1,4 +1,4 @@
-name: Windows
+name: Windows CI
 
 on:
   push:
@@ -7,13 +7,31 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Formatting
         run: cargo fmt --check
-      - name: Lint
+
+      - name: Lint Rust core
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
+
+      - name: Test Rust core
         run: cargo test --locked
-      - name: Release build
-        run: cargo build --release --locked
+
+      - name: Build WinUI 3 app (Release win-x64)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet build ui/HeadphoneControl.csproj -c Release -r win-x64 -p:RestoreLockedMode=true -o target/ci/win-x64/
+          foreach ($file in 'headphone-control.exe', 'xm6_core.dll', 'app.ico', 'headphone-control.pri') {
+              if (!(Test-Path -LiteralPath (Join-Path 'target/ci/win-x64' $file) -PathType Leaf)) {
+                  throw "Missing expected output file: $file"
+              }
+          }
