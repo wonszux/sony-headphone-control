@@ -337,6 +337,54 @@ pub(crate) struct Battery {
     pub(crate) charging: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwitchSetting {
+    Dsee,
+    SpeakToChat,
+    PauseOnRemoval,
+    HeadGestures,
+}
+
+impl SwitchSetting {
+    pub(crate) fn setting(self) -> Setting {
+        match self {
+            Self::Dsee => Setting::Dsee,
+            Self::SpeakToChat => Setting::Speak,
+            Self::PauseOnRemoval => Setting::WearPause,
+            Self::HeadGestures => Setting::HeadGestures,
+        }
+    }
+
+    pub(crate) fn value(self, enabled: bool) -> u8 {
+        // DSEE uses OnOff. These system parameters use EnableDisable.
+        u8::from(enabled == (self == Self::Dsee))
+    }
+
+    pub(crate) fn read(self, state: &State) -> Option<bool> {
+        let &(value, _) = state.settings.get(&self.setting())?;
+        (value <= 1).then(|| value == self.value(true))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PlaybackAction {
+    Pause,
+    Next,
+    Previous,
+    Play,
+}
+
+impl PlaybackAction {
+    pub(crate) fn wire(self) -> u8 {
+        match self {
+            Self::Pause => 1,
+            Self::Next => 2,
+            Self::Previous => 3,
+            Self::Play => 7,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Setting {
     Dsee,

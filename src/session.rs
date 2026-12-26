@@ -1,6 +1,10 @@
 use std::{
     collections::VecDeque,
     io,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -9,7 +13,7 @@ use crate::{
     frame::{self, ACK, Decoder, Frame, TABLE_1, TABLE_2},
     protocol::{
         self, EQ, EQ_CAPABILITY, Equalizer, FIRMWARE, FUNCTIONS, FUNCTIONS_T2, GeneralSetting,
-        MODEL, NoiseChange, PROTOCOL_INFO, Query, Setting, State,
+        MODEL, NoiseChange, PROTOCOL_INFO, PlaybackAction, Query, Setting, State, SwitchSetting,
     },
 };
 
@@ -22,6 +26,9 @@ pub(crate) enum Command {
     Scan,
     Connect(Headset),
     Close,
+    Resume,
+    #[cfg(test)]
+    DropLink,
     Change(Change),
 }
 
@@ -33,8 +40,9 @@ pub(crate) enum Change {
         bands: Option<[i8; 10]>,
     },
     Setting(Setting, u8, u8),
+    Switch(SwitchSetting, bool),
     General(GeneralSetting, bool),
-    Playback(u8),
+    Playback(PlaybackAction),
     Device {
         address: String,
         action: DeviceAction,
@@ -52,48 +60,101 @@ pub(crate) enum DeviceAction {
 
 pub(crate) enum Event {
     Scanned(Vec<Headset>),
+    Connecting { retry: bool },
     Ready,
-    State(State),
+    State(Arc<State>),
     Synced,
     Finished(Option<String>),
     Closed(Option<String>),
+    Retrying(String),
+    Error(String),
 }
 
-pub(crate) fn start() -> io::Result<(
-    async_channel::Sender<Command>,
-    async_channel::Receiver<Event>,
-)> {
-    let (commands, inbox) = async_channel::bounded(8);
-    let (outbox, events) = async_channel::unbounded();
+pub(crate) fn start() -> io::Result<(SyncSender<Command>, async_channel::Receiver<Event>)> {
+    let (commands, inbox) = mpsc::sync_channel(8);
+    let (outbox, events) = async_channel::bounded(16);
     std::thread::Builder::new()
         .name("sony-rfcomm".into())
-        .spawn(move || {
-            while let Ok(command) = inbox.recv_blocking() {
-                match command {
-                    Command::Scan => {
-                        if let Err(error) = scan(&outbox) {
-                            let _ = outbox.send_blocking(Event::Closed(Some(format!(
-                                "Windows couldn’t read paired Bluetooth devices. {error}"
-                            ))));
-                        }
-                    }
-                    Command::Connect(headset) => {
-                        let result =
-                            Session::open(headset).and_then(|mut link| link.run(&inbox, &outbox));
-                        let _ = outbox.send_blocking(Event::Closed(
-                            result.err().map(|error| error.message()),
-                        ));
-                    }
-                    Command::Close | Command::Change(_) => {}
-                }
-            }
-        })?;
+        .spawn(move || supervise(inbox, outbox))?;
     Ok((commands, events))
 }
 
-fn scan(events: &async_channel::Sender<Event>) -> io::Result<()> {
-    let _ = events.send_blocking(Event::Scanned(bluetooth::paired_headsets()?));
-    Ok(())
+fn scan(events: &async_channel::Sender<Event>) {
+    let event = match bluetooth::paired_headsets() {
+        Ok(headsets) => Event::Scanned(headsets),
+        Err(error) => Event::Error(format!("Can’t read Windows Bluetooth devices. {error}")),
+    };
+    let _ = events.send_blocking(event);
+}
+
+fn retry_delay(failures: usize) -> Duration {
+    const DELAYS: [u64; 5] = [2, 5, 10, 30, 60];
+    Duration::from_secs(DELAYS[failures.min(DELAYS.len() - 1)])
+}
+
+fn supervise(commands: Receiver<Command>, events: async_channel::Sender<Event>) {
+    let mut pending: Option<(Headset, Instant)> = None;
+    let mut failures = 0usize;
+    loop {
+        let command = match pending {
+            Some((headset, deadline)) => {
+                match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(Command::Resume) | Err(RecvTimeoutError::Timeout) => {
+                        Command::Connect(headset)
+                    }
+                    Ok(command) => command,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            None => match commands.recv() {
+                Ok(command) => command,
+                Err(_) => return,
+            },
+        };
+        match command {
+            Command::Scan => scan(&events),
+            Command::Resume => {}
+            #[cfg(test)]
+            Command::DropLink => {}
+            Command::Close => {
+                pending = None;
+                let _ = events.send_blocking(Event::Closed(None));
+            }
+            Command::Change(_) => {
+                let _ = events.send_blocking(Event::Finished(Some(
+                    "Connect the headphones first.".into(),
+                )));
+            }
+            Command::Connect(headset) => {
+                let retry = pending
+                    .take()
+                    .is_some_and(|(previous, _)| previous.address == headset.address);
+                if !retry {
+                    failures = 0;
+                }
+                if events.send_blocking(Event::Connecting { retry }).is_err() {
+                    return;
+                }
+                let result = Session::open(headset).and_then(|mut link| {
+                    failures = 0;
+                    link.run(&commands, &events)
+                });
+                match result {
+                    Ok(()) => {
+                        let _ = events.send_blocking(Event::Closed(None));
+                    }
+                    Err(error @ Error::Rejected(_)) => {
+                        let _ = events.send_blocking(Event::Closed(Some(error.message())));
+                    }
+                    Err(error) => {
+                        pending = Some((headset, Instant::now() + retry_delay(failures)));
+                        failures = failures.saturating_add(1);
+                        let _ = events.send_blocking(Event::Retrying(error.message()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct Session {
@@ -220,7 +281,11 @@ impl Session {
     }
 
     fn drain(&mut self) -> Result<(), Error> {
-        while self.next(Duration::ZERO)?.is_some() {}
+        for _ in 0..64 {
+            if self.next(Duration::ZERO)?.is_none() {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -274,15 +339,16 @@ impl Session {
 
     fn run(
         &mut self,
-        commands: &async_channel::Receiver<Command>,
+        commands: &Receiver<Command>,
         events: &async_channel::Sender<Event>,
     ) -> Result<(), Error> {
         let _ = events.send_blocking(Event::Ready);
-        let mut snapshot = State::default();
+        let mut snapshot: Option<Arc<State>> = None;
         let mut send_state = |state: &State| {
-            if *state != snapshot {
-                snapshot.clone_from(state);
-                let _ = events.send_blocking(Event::State(snapshot.clone()));
+            if snapshot.as_deref() != Some(state) {
+                let state = Arc::new(state.clone());
+                let _ = events.send_blocking(Event::State(state.clone()));
+                snapshot = Some(state);
             }
         };
         send_state(&self.state);
@@ -292,11 +358,20 @@ impl Session {
         let mut missed_polls = 0;
         loop {
             match commands.try_recv() {
-                Ok(Command::Close | Command::Connect(_))
-                | Err(async_channel::TryRecvError::Closed) => return Ok(()),
-                Ok(Command::Scan) => {
-                    scan(events)?;
+                Ok(Command::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
+                Ok(Command::Connect(_)) => {
+                    let _ = events.send_blocking(Event::Error(
+                        "Disconnect the current headset before connecting another.".into(),
+                    ));
                 }
+                Ok(Command::Scan) => scan(events),
+                Ok(Command::Resume) => {
+                    check_link = Instant::now();
+                    missed_polls = 0;
+                    reads = self.initial_reads();
+                }
+                #[cfg(test)]
+                Ok(Command::DropLink) => return Err(Error::NoReply),
                 Ok(Command::Change(Change::PowerOff)) if self.state.power_off => {
                     match self.write(TABLE_1, &[0x24, 3, 1]) {
                         Ok(()) => return Ok(()),
@@ -317,34 +392,9 @@ impl Session {
                     send_state(&self.state);
                     let _ = events.send_blocking(Event::Finished(error));
                 }
-                Err(async_channel::TryRecvError::Empty) => {
+                Err(TryRecvError::Empty) => {
                     if let Some(query) = reads.pop_front() {
-                        let payload = self.optional(query)?;
-                        if query == FUNCTIONS_T2 {
-                            let support = payload
-                                .as_deref()
-                                .and_then(protocol::functions)
-                                .unwrap_or_default();
-                            self.state.source_switch = support.contains(&0x31);
-                            let kind = if support.contains(&0x32)
-                                || support.contains(&0x33)
-                                || support.is_empty()
-                            {
-                                2
-                            } else {
-                                0
-                            };
-                            if kind == 2 || support.contains(&0x30) {
-                                reads.push_front(Query::peripheral(kind));
-                            }
-                            if support.contains(&0x42) || support.contains(&0x43) {
-                                reads.push_back(Setting::GuidanceVolume.query());
-                            }
-                        } else if query.command == 0xd0
-                            && self.state.general_slots.contains_key(&query.kind)
-                        {
-                            reads.push_front(Query::new(0xd6, query.kind));
-                        }
+                        self.read_initial(query, &mut reads)?;
                     } else if !synced {
                         synced = true;
                         let _ = events.send_blocking(Event::Synced);
@@ -371,6 +421,28 @@ impl Session {
             }
             send_state(&self.state);
         }
+    }
+
+    fn read_initial(&mut self, query: Query, reads: &mut VecDeque<Query>) -> Result<(), Error> {
+        let payload = self.optional(query)?;
+        if query == FUNCTIONS_T2 {
+            let support = payload
+                .as_deref()
+                .and_then(protocol::functions)
+                .unwrap_or_default();
+            self.state.source_switch = support.contains(&0x31);
+            if support.contains(&0x32) || support.contains(&0x33) || support.is_empty() {
+                reads.push_front(Query::peripheral(2));
+            } else if support.contains(&0x30) {
+                reads.push_front(Query::peripheral(0));
+            }
+            if support.contains(&0x42) || support.contains(&0x43) {
+                reads.push_back(Setting::GuidanceVolume.query());
+            }
+        } else if query.command == 0xd0 && self.state.general_slots.contains_key(&query.kind) {
+            reads.push_front(Query::new(0xd6, query.kind));
+        }
+        Ok(())
     }
 
     fn initial_reads(&self) -> VecDeque<Query> {
@@ -441,6 +513,12 @@ impl Session {
     }
 
     fn change(&mut self, change: Change) -> Result<(), Error> {
+        let change = match change {
+            Change::Switch(setting, enabled) => {
+                Change::Setting(setting.setting(), setting.value(enabled), 0)
+            }
+            change => change,
+        };
         match change {
             Change::Noise(change) => {
                 self.drain()?;
@@ -511,14 +589,14 @@ impl Session {
                     state.general_settings.get(&setting) == Some(&enabled)
                 })
             }
-            Change::Playback(control @ (1 | 2 | 3 | 7))
+            Change::Playback(control)
                 if self
                     .state
                     .settings
                     .get(&Setting::Playback)
                     .is_some_and(|&(status, _)| status == 0) =>
             {
-                self.write(TABLE_1, &[0xa4, 1, 0, control])?;
+                self.write(TABLE_1, &[0xa4, 1, 0, control.wire()])?;
                 self.optional(Setting::Playback.query())?;
                 Ok(())
             }
@@ -659,39 +737,67 @@ mod tests {
     use crate::protocol::NoiseMode;
 
     #[test]
+    fn reconnect_backoff_is_bounded() {
+        assert_eq!(retry_delay(0), Duration::from_secs(2));
+        assert!(retry_delay(2) > retry_delay(1));
+        assert_eq!(retry_delay(usize::MAX), Duration::from_secs(60));
+    }
+
+    fn until(events: &async_channel::Receiver<Event>, condition: impl Fn(&Event) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            match events.try_recv() {
+                Ok(event) if condition(&event) => return,
+                Ok(_) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(25))
+                }
+                Err(async_channel::TryRecvError::Closed) => panic!("worker stopped unexpectedly"),
+            }
+        }
+        panic!("timed out waiting for the worker");
+    }
+
+    fn reconnect(headset: Headset) {
+        let (commands, events) = start().unwrap();
+        commands.send(Command::Connect(headset)).unwrap();
+        until(&events, |event| matches!(event, Event::Synced));
+        commands.send(Command::Scan).unwrap();
+        until(&events, |event| matches!(event, Event::Scanned(_)));
+        commands.send(Command::Connect(headset)).unwrap();
+        until(&events, |event| matches!(event, Event::Error(_)));
+        commands.send(Command::DropLink).unwrap();
+        until(&events, |event| matches!(event, Event::Retrying(_)));
+        until(&events, |event| {
+            matches!(event, Event::Connecting { retry: true })
+        });
+        until(
+            &events,
+            |event| matches!(event, Event::State(state) if state.battery.is_some() && state.noise.is_some()),
+        );
+        until(&events, |event| matches!(event, Event::Synced));
+        commands.send(Command::Close).unwrap();
+        until(&events, |event| matches!(event, Event::Closed(None)));
+        eprintln!(
+            "Active scan, duplicate connect, and automatic reconnection verified on the live headset."
+        );
+    }
+
+    #[test]
     #[ignore = "requires a powered, paired WH-1000XM6"]
     fn live_headset() {
         let headsets = bluetooth::paired_headsets().expect("enumerate Windows Bluetooth devices");
         eprintln!("Windows found {} paired XM6 headset(s)", headsets.len());
-        let mut session = Session::open(*headsets.first().expect("a paired WH-1000XM6"))
-            .unwrap_or_else(|error| panic!("{}", error.message()));
+        let headset = *headsets.first().expect("a paired WH-1000XM6");
+        let mut session =
+            Session::open(headset).unwrap_or_else(|error| panic!("{}", error.message()));
         eprintln!(
             "Firmware {}. T1 functions {:02x?}",
             session.state.firmware, session.capabilities
         );
         let mut reads = session.initial_reads();
         while let Some(query) = reads.pop_front() {
-            let reply = session.optional(query).unwrap();
-            if query == FUNCTIONS_T2 {
-                let support = reply
-                    .as_deref()
-                    .and_then(protocol::functions)
-                    .unwrap_or_default();
-                eprintln!("T2 functions {support:02x?}");
-                let list = session.optional(Query::peripheral(2)).unwrap();
-                eprintln!("Multipoint replied: {}", list.is_some());
-                if support.contains(&0x42) {
-                    reads.push_back(Setting::GuidanceVolume.query());
-                }
-            } else {
-                eprintln!(
-                    "table {:02x}, GET {:02x}/{:02x}: {:02x?}",
-                    query.table, query.command, query.kind, reply
-                );
-                if query.command == 0xd0 && session.state.general_slots.contains_key(&query.kind) {
-                    reads.push_front(Query::new(0xd6, query.kind));
-                }
-            }
+            session.read_initial(query, &mut reads).unwrap();
         }
         assert!(session.state.battery.is_some());
         assert!(session.state.noise.is_some());
@@ -714,6 +820,8 @@ mod tests {
         );
 
         if std::env::var_os("XM6_LIVE_WRITE").is_none() {
+            drop(session);
+            reconnect(headset);
             return;
         }
         let original_noise = session.state.noise.unwrap();
@@ -780,17 +888,16 @@ mod tests {
             changed.expect("apply a ten-band custom curve");
         }
 
-        let (original_dsee, _) = session.state.settings[&Setting::Dsee];
-        let changed = session.change(Change::Setting(
-            Setting::Dsee,
-            u8::from(original_dsee == 0),
-            0,
-        ));
-        let restored = session.change(Change::Setting(Setting::Dsee, original_dsee, 0));
-        restored.expect("restore the original DSEE mode");
-        changed.expect("change DSEE mode");
+        if let Some(original) = SwitchSetting::Dsee.read(&session.state) {
+            let changed = session.change(Change::Switch(SwitchSetting::Dsee, !original));
+            let restored = session.change(Change::Switch(SwitchSetting::Dsee, original));
+            restored.expect("restore the original DSEE mode");
+            changed.expect("change DSEE mode");
+        }
         eprintln!(
             "Live noise control, EQ preset, custom EQ and DSEE writes were confirmed and restored."
         );
+        drop(session);
+        reconnect(headset);
     }
 }

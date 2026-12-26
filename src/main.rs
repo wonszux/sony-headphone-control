@@ -1,10 +1,14 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod bluetooth;
+mod desktop;
 mod frame;
+mod model;
+mod preferences;
 mod protocol;
 mod session;
 mod view;
+mod windows;
 
 use std::borrow::Cow;
 
@@ -78,29 +82,12 @@ fn init_theme(cx: &mut App) {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(AppAssets).run(|cx| {
-        gpui_kit::init(cx);
-        init_theme(cx);
-        let bounds = Bounds::centered(None, size(px(720.), px(570.)), cx);
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Headphone Control".into()),
-                ..Default::default()
-            }),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(590.), px(420.))),
-            ..Default::default()
-        };
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| view::HeadphoneView::new(window, cx))
-        })
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    gpui_kit::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .with_assets(AppAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            init_theme(cx);
+            desktop::start(cx);
+        });
 }
