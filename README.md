@@ -3,11 +3,11 @@
   <h1>Headphone Control</h1>
   <p>A native Windows 11 companion app for <strong>Sony WH-1000XM6</strong> headphones.</p>
   <p>
-    <a href="https://github.com/wonszux/xm6-drivers-gpui/releases/latest">
-      <img src="https://img.shields.io/github/v/release/wonszux/xm6-drivers-gpui?style=flat-square&logo=github" alt="Latest Release" />
+    <a href="https://github.com/wonszux/sony-headphone-control/releases/latest">
+      <img src="https://img.shields.io/github/v/release/wonszux/sony-headphone-control?style=flat-square&logo=github" alt="Latest Release" />
     </a>
-    <a href="https://github.com/wonszux/xm6-drivers-gpui/actions/workflows/windows.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/wonszux/xm6-drivers-gpui/windows.yml?style=flat-square&label=Windows%20CI" alt="Windows CI" />
+    <a href="https://github.com/wonszux/sony-headphone-control/actions/workflows/windows.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/wonszux/sony-headphone-control/windows.yml?style=flat-square&label=Windows%20CI" alt="Windows CI" />
     </a>
     <img src="https://img.shields.io/badge/Windows%2011-x64%20%7C%20ARM64-0078D4?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11 x64 | ARM64" />
     <a href="LICENSE">
@@ -48,7 +48,7 @@ The **Rust native core (`xm6_core.dll`)** keeps Bluetooth, Sony MDR V2 state, re
 
 ## Download
 
-Grab the latest per-user installer (`*-setup.exe`) or portable archive (`*.zip`) for **Windows 11 x64 / ARM64** from the [**Releases**](https://github.com/wonszux/xm6-drivers-gpui/releases/latest) page. No separate .NET or Windows App Runtime installation is required.
+Grab the latest per-user installer (`*-setup.exe`) or portable archive (`*.zip`) for **Windows 11 x64 / ARM64** from the [**Releases**](https://github.com/wonszux/sony-headphone-control/releases/latest) page. No separate .NET or Windows App Runtime installation is required.
 
 ## Features
 

@@ -16,9 +16,9 @@
 AppId={{7D74B2F2-5D48-4C7D-9F60-4B18E2F49C88}
 AppName=Headphone Control
 AppVersion={#AppVersion}
-AppPublisherURL=https://github.com/wonszux/xm6-drivers-gpui
-AppSupportURL=https://github.com/wonszux/xm6-drivers-gpui/issues
-AppUpdatesURL=https://github.com/wonszux/xm6-drivers-gpui/releases/latest
+AppPublisherURL=https://github.com/wonszux/sony-headphone-control
+AppSupportURL=https://github.com/wonszux/sony-headphone-control/issues
+AppUpdatesURL=https://github.com/wonszux/sony-headphone-control/releases/latest
 DefaultDirName={localappdata}\Programs\Headphone Control
 DisableProgramGroupPage=yes
 DisableDirPage=auto
