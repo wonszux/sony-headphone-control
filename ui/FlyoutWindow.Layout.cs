@@ -18,23 +18,28 @@ public sealed partial class FlyoutWindow
     private int travel;
     private double panelScale;
     private int offset;
+    private int resizeVersion;
 
-    private void Resize(bool newAnchor = false, bool slideIn = false)
+    private async Task ResizeAsync(bool newAnchor = false, bool slideIn = false)
     {
+        int version = ++resizeVersion;
+        int presentation = showVersion;
         var outer = AppWindow.Size;
-        var client = AppWindow.ClientSize;
+        var clientSize = AppWindow.ClientSize;
         double currentScale = WindowDpi() / 96d;
-        double frameWidth = Math.Max(0, outer.Width - client.Width) / currentScale;
-        double frameHeight = Math.Max(0, outer.Height - client.Height) / currentScale;
+        double frameWidth = Math.Max(0, outer.Width - clientSize.Width) / currentScale;
+        double frameHeight = Math.Max(0, outer.Height - clientSize.Height) / currentScale;
 
         QuickPanel.Measure(new Size(Math.Max(1, PanelWidth - frameWidth), double.PositiveInfinity));
         double contentHeight = QuickPanel.DesiredSize.Height;
-        var place = Native.Call<Placement>(new
+        var place = await client.CallAsync<Placement>(new
         {
             action = "place_flyout",
             width = PanelWidth,
             height = (int)Math.Ceiling(contentHeight + frameHeight)
         });
+        if (exiting || !shown || version != resizeVersion || presentation != showVersion)
+            return;
 
         var bounds = new RectInt32(place.X, place.Y, place.Width, place.Height);
         bool samePlacement = placement == place;
@@ -109,8 +114,9 @@ public sealed partial class FlyoutWindow
         PanelOffset.Y = dy / panelScale;
         int x = place.X - viewport.X + dx;
         int y = place.Y - viewport.Y + dy;
-        compactBackdrop?.MoveTo(x, y);
-        Native.ClipPanel(
+        if (SystemBackdrop is CompactBackdrop backdrop)
+            backdrop.MoveTo(x, y);
+        WindowInterop.ClipPanel(
             hwnd,
             Math.Max(0, x),
             Math.Max(0, y),
@@ -134,7 +140,7 @@ public sealed partial class FlyoutWindow
 
     private uint WindowDpi()
     {
-        uint dpi = Native.GetDpiForWindow(hwnd);
+        uint dpi = WindowInterop.GetDpiForWindow(hwnd);
         return dpi == 0 ? 96 : dpi;
     }
 }

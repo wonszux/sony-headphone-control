@@ -7,7 +7,7 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -37,15 +37,15 @@ pub(crate) type Wake = extern "C" fn();
 
 struct EventHub {
     queue: mpsc::Sender<AppEvent>,
-    wake: Mutex<Option<Wake>>,
+    wake: Wake,
     alive: AtomicBool,
 }
 
 impl EventHub {
-    fn new(queue: mpsc::Sender<AppEvent>, wake: Option<Wake>) -> Arc<Self> {
+    fn new(queue: mpsc::Sender<AppEvent>, wake: Wake) -> Arc<Self> {
         Arc::new(Self {
             queue,
-            wake: Mutex::new(wake),
+            wake,
             alive: AtomicBool::new(true),
         })
     }
@@ -54,34 +54,13 @@ impl EventHub {
         if !self.alive.load(Ordering::Acquire) {
             return;
         }
-        if self.queue.send(event).is_ok() {
-            self.notify_host();
-        }
-    }
-
-    fn set_wake(&self, wake: Option<Wake>) {
-        if let Ok(mut guard) = self.wake.lock() {
-            *guard = wake;
-        }
-        if self.alive.load(Ordering::Acquire) && wake.is_some() {
-            self.notify_host();
+        if self.queue.send(event).is_ok() && self.alive.load(Ordering::Acquire) {
+            (self.wake)();
         }
     }
 
     fn shutdown(&self) {
         self.alive.store(false, Ordering::Release);
-        if let Ok(mut guard) = self.wake.lock() {
-            *guard = None;
-        }
-    }
-
-    fn notify_host(&self) {
-        let wake = self.wake.lock().ok().and_then(|guard| *guard);
-        if let Some(wake) = wake
-            && self.alive.load(Ordering::Acquire)
-        {
-            wake();
-        }
     }
 }
 
@@ -178,7 +157,7 @@ impl ChangeQueue {
     }
 }
 
-fn start(wake: Option<Wake>) -> Result<bool> {
+fn start(wake: Wake) -> Result<bool> {
     let Some(_instance) = tray::single_instance(tray::WINDOW_CLASS, tray::OPEN_MESSAGE)? else {
         return Ok(false);
     };
@@ -233,15 +212,6 @@ fn start(wake: Option<Wake>) -> Result<bool> {
     APP.set(Some(app));
     EVENTS.set(Some(events));
     Ok(true)
-}
-
-fn set_wake(wake: Option<Wake>) -> Result<()> {
-    EVENTS.with(|events| {
-        let events = events.borrow();
-        let hub = events.as_ref().ok_or("Headphone Control is not running.")?;
-        hub.set_wake(wake);
-        Ok(())
-    })
 }
 
 fn stop() {
@@ -384,21 +354,12 @@ impl App {
                     self.connection = Connection::Offline;
                 }
                 if std::mem::take(&mut self.auto_connect) {
-                    let next = self
-                        .preferences
-                        .preferred_headset
-                        .and_then(|address| {
-                            self.headsets
-                                .iter()
-                                .find(|headset| headset.address == address)
-                                .copied()
-                        })
-                        .or_else(|| {
-                            let [headset] = self.headsets.as_slice() else {
-                                return None;
-                            };
-                            headset.connected.then_some(*headset)
-                        });
+                    let next = self.preferred_headset().or_else(|| {
+                        let [headset] = self.headsets.as_slice() else {
+                            return None;
+                        };
+                        headset.connected.then_some(*headset)
+                    });
                     if let Some(headset) = next {
                         self.connect(headset);
                     }
@@ -499,6 +460,14 @@ impl App {
         }
     }
 
+    fn preferred_headset(&self) -> Option<Headset> {
+        let preferred = self.preferences.preferred_headset?;
+        self.headsets
+            .iter()
+            .find(|headset| headset.address == preferred)
+            .copied()
+    }
+
     fn resolve_connect_target(&self, address: Option<u64>) -> Option<Headset> {
         if let Some(address) = address {
             return Some(
@@ -512,14 +481,7 @@ impl App {
                     }),
             );
         }
-        self.preferences
-            .preferred_headset
-            .and_then(|preferred| {
-                self.headsets
-                    .iter()
-                    .find(|headset| headset.address == preferred)
-                    .copied()
-            })
+        self.preferred_headset()
             .or_else(|| self.headsets.first().copied())
     }
 

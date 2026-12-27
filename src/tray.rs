@@ -76,6 +76,7 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static TRAY_CLICK: Cell<TrayClick> = const { Cell::new(TrayClick::new()) };
     static RADIOS: RefCell<Option<RadioNotifications>> = const { RefCell::new(None) };
+    static FRONTEND_PROCESS: Cell<u32> = const { Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -172,6 +173,7 @@ impl Tray {
             }
             TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
             TRAY_CLICK.set(TrayClick::new());
+            FRONTEND_PROCESS.set(0);
             RADIOS.set(Some(RadioNotifications::new(hwnd)));
             let mut tray = Self {
                 hwnd,
@@ -238,6 +240,13 @@ impl Tray {
         unsafe { RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0 }
     }
 
+    pub(crate) fn set_frontend(&self, process_id: u32) {
+        FRONTEND_PROCESS.set(process_id);
+        if process_id == 0 {
+            self.watch_outside_clicks(false);
+        }
+    }
+
     pub(crate) fn update(
         &mut self,
         connected: bool,
@@ -265,7 +274,7 @@ impl Tray {
 
         let mut parts = vec!["WH-1000XM6".to_owned()];
         if let Some(battery) = battery {
-            if battery.charging == 1 {
+            if battery.is_charging() {
                 parts.push(format!("{}% · Charging", battery.level));
             } else {
                 parts.push(format!("{}%", battery.level));
@@ -478,17 +487,7 @@ unsafe extern "system" fn window_proc(
                 None => return 0,
             }
         }
-        WM_DEVICECHANGE
-            if matches!(
-                wparam as u32,
-                DBT_CUSTOMEVENT
-                    | DBT_DEVICEARRIVAL
-                    | DBT_DEVICEQUERYREMOVE
-                    | DBT_DEVICEQUERYREMOVEFAILED
-                    | DBT_DEVICEREMOVEPENDING
-                    | DBT_DEVICEREMOVECOMPLETE
-            ) =>
-        {
+        WM_DEVICECHANGE => {
             let event = RADIOS.with(|radios| {
                 let mut radios = radios.try_borrow_mut().ok()?;
                 unsafe { radios.as_mut()?.on_device_change(wparam as u32, lparam) }
@@ -521,7 +520,7 @@ unsafe extern "system" fn window_proc(
         let mut foreground_process = 0u32;
         unsafe {
             GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground_process);
-            if foreground_process != GetCurrentProcessId() {
+            if !owns_process(foreground_process) {
                 SetForegroundWindow(hwnd);
             }
         }
@@ -580,7 +579,11 @@ fn outside_click(tray: HWND, mouse: RAWMOUSE) -> bool {
     };
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(WindowFromPoint(point), &mut pid) };
-    pid != unsafe { GetCurrentProcessId() } && !over_icon(tray, point)
+    !owns_process(pid) && !over_icon(tray, point)
+}
+
+fn owns_process(pid: u32) -> bool {
+    pid != 0 && (pid == unsafe { GetCurrentProcessId() } || pid == FRONTEND_PROCESS.get())
 }
 
 fn copy_text<const N: usize>(output: &mut [u16; N], text: &str) {
@@ -608,32 +611,14 @@ fn is_theme_setting_change(lparam: LPARAM) -> bool {
     if lparam == 0 {
         return true;
     }
-    const TARGET: &[u16] = &[
-        b'I' as u16,
-        b'm' as u16,
-        b'm' as u16,
-        b'e' as u16,
-        b'r' as u16,
-        b's' as u16,
-        b'i' as u16,
-        b'v' as u16,
-        b'e' as u16,
-        b'C' as u16,
-        b'o' as u16,
-        b'l' as u16,
-        b'o' as u16,
-        b'r' as u16,
-        b'S' as u16,
-        b'e' as u16,
-        b't' as u16,
-    ];
-    let ptr = lparam as *const u16;
-    for (idx, &expected) in TARGET.iter().enumerate() {
-        if unsafe { *ptr.add(idx) } != expected {
+    let mut ptr = lparam as *const u16;
+    for expected in "ImmersiveColorSet".encode_utf16() {
+        if unsafe { *ptr } != expected {
             return false;
         }
+        ptr = unsafe { ptr.add(1) };
     }
-    unsafe { *ptr.add(TARGET.len()) == 0 }
+    unsafe { *ptr == 0 }
 }
 
 #[cfg(test)]

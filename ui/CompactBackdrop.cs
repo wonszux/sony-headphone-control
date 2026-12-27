@@ -14,7 +14,7 @@ using DesktopWindowTarget = Windows.UI.Composition.Desktop.DesktopWindowTarget;
 
 namespace HeadphoneControl;
 
-internal sealed class CompactBackdrop : WinUIEx.TransparentTintBackdrop
+internal sealed class CompactBackdrop : WinUIEx.TransparentTintBackdrop, IDisposable
 {
     private readonly nint hwnd;
     private readonly Border panel;
@@ -59,6 +59,12 @@ internal sealed class CompactBackdrop : WinUIEx.TransparentTintBackdrop
 
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target)
     {
+        Dispose();
+        base.OnTargetDisconnected(target);
+    }
+
+    public void Dispose()
+    {
         if (xamlRoot is not null)
             xamlRoot.Changed -= OnLayoutChanged;
         xamlRoot = null;
@@ -67,7 +73,6 @@ internal sealed class CompactBackdrop : WinUIEx.TransparentTintBackdrop
         controller?.Dispose();
         controller = null;
         ReleaseVisual();
-        base.OnTargetDisconnected(target);
     }
 
     internal void MoveTo(int x, int y)

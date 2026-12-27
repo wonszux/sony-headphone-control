@@ -211,7 +211,7 @@ fn rasterize_text_mask(size: i32, text: &str, font_height: i32, bold: bool) -> V
         SetTextColor(dc, 0x00ffffff);
 
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut rect = windows_sys::Win32::Foundation::RECT {
+        let mut rect = RECT {
             left: 0,
             top: 0,
             right: w,
@@ -262,7 +262,7 @@ pub(crate) fn render_pixels(
     let mut pixels = vec![0u32; (size * size) as usize];
     let s = size as f32;
 
-    let charging = battery.is_some_and(|b| matches!(b.charging, 1 | 3));
+    let charging = battery.is_some_and(Battery::is_plugged_in);
     let low = battery.is_some_and(|b| !charging && b.level <= 15);
 
     // Draw a subtle Windows 11 pill or low-battery alert badge, or clean transparent text + progress bar.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -5,9 +6,13 @@ namespace HeadphoneControl.Pages;
 
 public sealed partial class SettingsPage : UserControl
 {
+    private static readonly int[] DefaultLowBattery = [20, 10, 5];
+
     private readonly HeadphoneState state;
     private readonly Action onPreviewFlyout;
     private readonly Action onQuitRequested;
+    private readonly TextBox[] shortcutBoxes;
+    private readonly ComboBox[] alertCombos;
     private bool syncing;
 
     internal SettingsPage(HeadphoneState state, Action onPreviewFlyout, Action onQuitRequested)
@@ -18,9 +23,10 @@ public sealed partial class SettingsPage : UserControl
         syncing = true;
         InitializeComponent();
 
-        PopulateAlertCombo(AlertFirstCombo);
-        PopulateAlertCombo(AlertSecondCombo);
-        PopulateAlertCombo(AlertThirdCombo);
+        shortcutBoxes = [ShortcutAncBox, ShortcutAmbientBox, ShortcutOffBox];
+        alertCombos = [AlertFirstCombo, AlertSecondCombo, AlertThirdCombo];
+        foreach (var combo in alertCombos)
+            PopulateAlertCombo(combo);
         syncing = false;
 
         SyncPreferences(state.Preferences);
@@ -38,7 +44,7 @@ public sealed partial class SettingsPage : UserControl
     {
         combo.Items.Add(new ComboBoxItem { Content = "Disabled", Tag = "0" });
         for (int level = 5; level <= 50; level += 5)
-            combo.Items.Add(new ComboBoxItem { Content = $"{level}%", Tag = level.ToString() });
+            combo.Items.Add(new ComboBoxItem { Content = $"{level}%", Tag = level.ToString(CultureInfo.InvariantCulture) });
     }
 
     private void OnSnapshotApplied(Snapshot snapshot) => SyncPreferences(snapshot.Preferences);
@@ -57,16 +63,17 @@ public sealed partial class SettingsPage : UserControl
             string theme = string.IsNullOrEmpty(prefs.Theme) ? "system" : prefs.Theme;
             ThemeHelper.SelectComboByTag(ThemeCombo, theme, fallbackIndex: 0);
 
-            if (!ShortcutAncBox.FocusState.HasFlag(FocusState.Keyboard))
-                ShortcutAncBox.Text = prefs.Shortcuts.Length > 0 ? prefs.Shortcuts[0] : "";
-            if (!ShortcutAmbientBox.FocusState.HasFlag(FocusState.Keyboard))
-                ShortcutAmbientBox.Text = prefs.Shortcuts.Length > 1 ? prefs.Shortcuts[1] : "";
-            if (!ShortcutOffBox.FocusState.HasFlag(FocusState.Keyboard))
-                ShortcutOffBox.Text = prefs.Shortcuts.Length > 2 ? prefs.Shortcuts[2] : "";
+            for (int i = 0; i < shortcutBoxes.Length; i++)
+            {
+                if (!shortcutBoxes[i].FocusState.HasFlag(FocusState.Keyboard))
+                    shortcutBoxes[i].Text = i < prefs.Shortcuts.Length ? prefs.Shortcuts[i] : "";
+            }
 
-            ThemeHelper.SelectComboByTag(AlertFirstCombo, (prefs.LowBattery.Length > 0 ? prefs.LowBattery[0] : 20).ToString(), fallbackIndex: 0);
-            ThemeHelper.SelectComboByTag(AlertSecondCombo, (prefs.LowBattery.Length > 1 ? prefs.LowBattery[1] : 10).ToString(), fallbackIndex: 0);
-            ThemeHelper.SelectComboByTag(AlertThirdCombo, (prefs.LowBattery.Length > 2 ? prefs.LowBattery[2] : 5).ToString(), fallbackIndex: 0);
+            for (int i = 0; i < alertCombos.Length; i++)
+            {
+                int level = i < prefs.LowBattery.Length ? prefs.LowBattery[i] : DefaultLowBattery[i];
+                ThemeHelper.SelectComboByTag(alertCombos[i], level, fallbackIndex: 0);
+            }
         }
         finally
         {
@@ -77,10 +84,10 @@ public sealed partial class SettingsPage : UserControl
     private static int ReadAlertLevel(ComboBox combo, int fallback) =>
         ThemeHelper.TryGetSelectedIntTag(combo, out int val) ? val : fallback;
 
-    private void CommitPreferences(PreferencesDto next)
+    private async void CommitPreferences(Func<PreferencesDto, PreferencesDto> update)
     {
         SaveErrorBar.IsOpen = false;
-        if (!state.TryUpdatePreferences(next, out string? error) && error is not null)
+        if (await state.UpdatePreferencesAsync(update) is { } error)
         {
             SaveErrorBar.Message = error;
             SaveErrorBar.IsOpen = true;
@@ -89,16 +96,18 @@ public sealed partial class SettingsPage : UserControl
 
     private void OnPreferenceToggled(object sender, RoutedEventArgs args)
     {
-        if (syncing)
+        if (syncing || sender is not ToggleSwitch toggle)
             return;
 
-        CommitPreferences(state.Preferences with
+        bool enabled = toggle.IsOn;
+        CommitPreferences(prefs => toggle.Name switch
         {
-            CloseToTray = CloseToTraySwitch.IsOn,
-            MinimizeToTray = MinimizeToTraySwitch.IsOn,
-            Startup = StartupSwitch.IsOn,
-            NotificationSound = SoundSwitch.IsOn,
-            FullCharge = FullChargeSwitch.IsOn
+            nameof(CloseToTraySwitch) => prefs with { CloseToTray = enabled },
+            nameof(MinimizeToTraySwitch) => prefs with { MinimizeToTray = enabled },
+            nameof(StartupSwitch) => prefs with { Startup = enabled },
+            nameof(SoundSwitch) => prefs with { NotificationSound = enabled },
+            nameof(FullChargeSwitch) => prefs with { FullCharge = enabled },
+            _ => prefs
         });
     }
 
@@ -107,20 +116,13 @@ public sealed partial class SettingsPage : UserControl
         if (syncing || ThemeCombo.SelectedItem is not ComboBoxItem { Tag: string theme })
             return;
 
-        CommitPreferences(state.Preferences with { Theme = theme });
+        CommitPreferences(prefs => prefs with { Theme = theme });
     }
 
     private void OnApplyShortcutsClicked(object sender, RoutedEventArgs args)
     {
-        CommitPreferences(state.Preferences with
-        {
-            Shortcuts =
-            [
-                ShortcutAncBox.Text.Trim(),
-                ShortcutAmbientBox.Text.Trim(),
-                ShortcutOffBox.Text.Trim()
-            ]
-        });
+        string[] shortcuts = [.. shortcutBoxes.Select(box => box.Text.Trim())];
+        CommitPreferences(prefs => prefs with { Shortcuts = shortcuts });
     }
 
     private void OnAlertThresholdChanged(object sender, SelectionChangedEventArgs args)
@@ -128,15 +130,8 @@ public sealed partial class SettingsPage : UserControl
         if (syncing)
             return;
 
-        CommitPreferences(state.Preferences with
-        {
-            LowBattery =
-            [
-                ReadAlertLevel(AlertFirstCombo, 20),
-                ReadAlertLevel(AlertSecondCombo, 10),
-                ReadAlertLevel(AlertThirdCombo, 5)
-            ]
-        });
+        int[] levels = [.. alertCombos.Select((combo, i) => ReadAlertLevel(combo, DefaultLowBattery[i]))];
+        CommitPreferences(prefs => prefs with { LowBattery = levels });
     }
 
     private void OnPreviewFlyoutClicked(object sender, RoutedEventArgs args) => onPreviewFlyout();

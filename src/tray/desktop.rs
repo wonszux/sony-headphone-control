@@ -29,7 +29,8 @@ use windows_sys::{
                 APPBARDATA, SHAppBarMessage,
             },
             WindowsAndMessaging::{
-                FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, PostMessageW,
+                AllowSetForegroundWindow, FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect,
+                GetWindowThreadProcessId, PostMessageW,
             },
         },
     },
@@ -62,6 +63,11 @@ pub(crate) fn single_instance(
         if last_error == ERROR_ALREADY_EXISTS {
             let hwnd = FindWindowW(window_class, ptr::null());
             if !hwnd.is_null() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid != 0 {
+                    AllowSetForegroundWindow(pid);
+                }
                 PostMessageW(hwnd, open_message, 0, 0);
             }
             return Ok(None);
@@ -190,39 +196,33 @@ fn taskbar(monitor: HMONITOR, screen: RECT) -> Option<(TaskbarEdge, RECT)> {
         }
     }
 
-    let primary = {
-        let hwnd = unsafe { FindWindowW(w!("Shell_TrayWnd"), ptr::null()) };
-        (!hwnd.is_null()).then_some(hwnd)
-    };
-    let secondary = std::iter::successors(
+    let mut hwnd = unsafe { FindWindowW(w!("Shell_TrayWnd"), ptr::null()) };
+    if !hwnd.is_null()
+        && let Some(rect) = window_rect(hwnd)
+        && unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor
+    {
+        return Some((TaskbarEdge::from_rect(screen, rect), rect));
+    }
+
+    hwnd = ptr::null_mut();
+    loop {
+        hwnd = unsafe {
+            FindWindowExW(
+                ptr::null_mut(),
+                hwnd,
+                w!("Shell_SecondaryTrayWnd"),
+                ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return None;
+        }
+        if let Some(rect) = window_rect(hwnd)
+            && unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor
         {
-            let hwnd = unsafe {
-                FindWindowExW(
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    w!("Shell_SecondaryTrayWnd"),
-                    ptr::null(),
-                )
-            };
-            (!hwnd.is_null()).then_some(hwnd)
-        },
-        |&hwnd| {
-            let next = unsafe {
-                FindWindowExW(
-                    ptr::null_mut(),
-                    hwnd,
-                    w!("Shell_SecondaryTrayWnd"),
-                    ptr::null(),
-                )
-            };
-            (!next.is_null()).then_some(next)
-        },
-    );
-    primary.into_iter().chain(secondary).find_map(|hwnd| {
-        let rect = window_rect(hwnd)?;
-        (unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) } == monitor)
-            .then(|| (TaskbarEdge::from_rect(screen, rect), rect))
-    })
+            return Some((TaskbarEdge::from_rect(screen, rect), rect));
+        }
+    }
 }
 
 fn window_rect(hwnd: HWND) -> Option<RECT> {

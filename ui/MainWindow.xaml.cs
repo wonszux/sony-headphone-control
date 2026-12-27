@@ -17,8 +17,10 @@ public sealed partial class MainWindow : Window
     private readonly Action onQuitRequested;
     private readonly Action onHiddenToTray;
     private readonly nint hwnd;
+    private readonly MainWindowPlacement? placement;
 
     private string currentPage = "overview";
+    private RectInt32 restoredBounds;
     private bool visible;
     private bool exiting;
     private bool sizedOnce;
@@ -29,12 +31,14 @@ public sealed partial class MainWindow : Window
         HeadphoneState state,
         Action onPreviewFlyout,
         Action onQuitRequested,
-        Action onHiddenToTray)
+        Action onHiddenToTray,
+        MainWindowPlacement? placement)
     {
         State = state;
         this.onPreviewFlyout = onPreviewFlyout;
         this.onQuitRequested = onQuitRequested;
         this.onHiddenToTray = onHiddenToTray;
+        this.placement = placement;
 
         InitializeComponent();
 
@@ -43,6 +47,7 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        EnsureBackdrop();
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -54,25 +59,20 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += OnClosing;
         AppWindow.Changed += OnWindowChanged;
 
-        NavView.SelectedItem = NavView.MenuItems[0];
+        SelectNavItem(placement?.Page ?? "overview");
     }
 
     internal void Present(string? page = null)
     {
+        bool restoreMaximized = false;
         if (!sizedOnce)
         {
             sizedOnce = true;
-            double scale = Math.Max(96u, Native.GetDpiForWindow(hwnd)) / 96d;
-            int w = (int)Math.Round(860 * scale);
-            int h = (int)Math.Round(660 * scale);
-            var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
-            var work = display.WorkArea;
-            int x = work.X + Math.Max(0, (work.Width - w) / 2);
-            int y = work.Y + Math.Max(0, (work.Height - h) / 2);
-            AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
+            restoredBounds = InitialBounds();
+            AppWindow.MoveAndResize(restoredBounds);
+            restoreMaximized = placement is { Maximized: true };
         }
 
-        EnsureBackdrop();
         ApplyTheme();
 
         string target = string.IsNullOrEmpty(page) ? currentPage : page;
@@ -83,9 +83,34 @@ public sealed partial class MainWindow : Window
 
         visible = true;
         AppWindow.Show();
+        if (restoreMaximized && AppWindow.Presenter is OverlappedPresenter presenter)
+            presenter.Maximize();
         Activate();
-        Native.BringToFront(hwnd);
+        WindowInterop.BringToFront(hwnd);
     }
+
+    private RectInt32 InitialBounds()
+    {
+        if (placement is { } saved)
+        {
+            var bounds = new RectInt32(saved.X, saved.Y, saved.Width, saved.Height);
+            if (DisplayArea.GetFromRect(bounds, DisplayAreaFallback.None) is not null)
+                return bounds;
+        }
+
+        double scale = Math.Max(96u, WindowInterop.GetDpiForWindow(hwnd)) / 96d;
+        int width = (int)Math.Round(860 * scale);
+        int height = (int)Math.Round(660 * scale);
+        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        return new RectInt32(
+            work.X + Math.Max(0, (work.Width - width) / 2),
+            work.Y + Math.Max(0, (work.Height - height) / 2),
+            width, height);
+    }
+
+    internal MainWindowPlacement CapturePlacement() => new(currentPage,
+        restoredBounds.X, restoredBounds.Y, restoredBounds.Width, restoredBounds.Height,
+        AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized });
 
     private void HideToTray()
     {
@@ -179,10 +204,17 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
-        if (exiting || !visible || !args.DidPresenterChange)
+        if (exiting || !visible || sender.Presenter is not OverlappedPresenter presenter)
             return;
 
-        if (sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter &&
+        if (presenter.State == OverlappedPresenterState.Restored && (args.DidPositionChange || args.DidSizeChange))
+        {
+            var position = sender.Position;
+            var size = sender.Size;
+            restoredBounds = new RectInt32(position.X, position.Y, size.Width, size.Height);
+        }
+
+        if (args.DidPresenterChange && presenter.State == OverlappedPresenterState.Minimized &&
             State.Preferences.MinimizeToTray)
         {
             presenter.Restore();

@@ -340,6 +340,20 @@ pub(crate) struct Battery {
     pub(crate) charging: u8,
 }
 
+impl Battery {
+    pub(crate) const DISCHARGING: u8 = 0;
+    pub(crate) const CHARGING: u8 = 1;
+    pub(crate) const FULL: u8 = 3;
+
+    pub(crate) fn is_charging(self) -> bool {
+        self.charging == Self::CHARGING
+    }
+
+    pub(crate) fn is_plugged_in(self) -> bool {
+        matches!(self.charging, Self::CHARGING | Self::FULL)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SwitchSetting {
@@ -350,6 +364,13 @@ pub(crate) enum SwitchSetting {
 }
 
 impl SwitchSetting {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Dsee,
+        Self::SpeakToChat,
+        Self::PauseOnRemoval,
+        Self::HeadGestures,
+    ];
+
     pub(crate) fn setting(self) -> Setting {
         match self {
             Self::Dsee => Setting::Dsee,

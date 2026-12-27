@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>headphone-control</AssemblyName>
     <Product>Headphone Control</Product>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <RootNamespace>HeadphoneControl</RootNamespace>
     <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
@@ -24,6 +24,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RustTarget Condition="'$(RuntimeIdentifier)' == 'win-x64'">x86_64-pc-windows-msvc</RustTarget>
     <RustTarget Condition="'$(RuntimeIdentifier)' == 'win-arm64'">aarch64-pc-windows-msvc</RustTarget>

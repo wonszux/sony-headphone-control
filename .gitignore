@@ -1,4 +1,6 @@
 target/
 ui/bin/
 ui/obj/
+tests/*/bin/
+tests/*/obj/
 *.user

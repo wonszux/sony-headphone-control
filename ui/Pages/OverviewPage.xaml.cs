@@ -38,7 +38,8 @@ public sealed partial class OverviewPage : UserControl
 
     private void OnNoiseModeChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (IsLoaded && NoiseSegmented.SelectedItem is SegmentedItem { Tag: string mode })
+        if (IsLoaded && NoiseSegmented.SelectedItem is SegmentedItem { Tag: string raw } &&
+            Enum.TryParse<NoiseMode>(raw, ignoreCase: true, out var mode))
             State.SetNoiseMode(mode);
     }
 

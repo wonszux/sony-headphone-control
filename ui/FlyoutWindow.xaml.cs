@@ -1,6 +1,4 @@
 // Compact Quick Settings-style tray flyout anchored to the taskbar notification area.
-// Detaches Acrylic immediately on hide to release DComp/backdrop resources while avoiding
-// WinUI Window recreation leaks.
 // Windowing, passive outside-click dismiss, and acrylic framing adapted from Sonago (MIT License). See NOTICE.
 
 using System.ComponentModel;
@@ -23,20 +21,23 @@ public sealed partial class FlyoutWindow : Window
 
     private readonly Action<string?> openMain;
     private readonly Action onHidden;
+    private readonly UiClient client;
     private readonly nint hwnd;
     private readonly DispatcherQueueTimer dismissTimer;
 
-    private CompactBackdrop? compactBackdrop;
     private bool shown;
     private bool active;
     private bool watchingOutsideClicks;
     private bool exiting;
+    private int showVersion;
+    private bool resizeQueued;
 
     internal bool IsShown => shown;
 
-    internal FlyoutWindow(HeadphoneState state, Action<string?> openMain, Action onHidden)
+    internal FlyoutWindow(HeadphoneState state, UiClient client, Action<string?> openMain, Action onHidden)
     {
         State = state;
+        this.client = client;
         this.openMain = openMain;
         this.onHidden = onHidden;
         InitializeComponent();
@@ -46,7 +47,7 @@ public sealed partial class FlyoutWindow : Window
         var presenter = OverlappedPresenter.CreateForContextMenu();
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
-        Native.DisableWindowTransitions(hwnd);
+        WindowInterop.DisableWindowTransitions(hwnd);
         AppWindow.Closing += OnClosing;
         Activated += OnActivated;
 
@@ -57,26 +58,22 @@ public sealed partial class FlyoutWindow : Window
         dismissTimer = DispatcherQueue.CreateTimer();
         dismissTimer.Interval = TimeSpan.FromMilliseconds(180);
         dismissTimer.IsRepeating = false;
-        dismissTimer.Tick += (_, _) => DismissIfInactive();
+        dismissTimer.Tick += async (_, _) => await DismissIfInactiveAsync();
 
         State.PropertyChanged += OnStatePropertyChanged;
         ThemeHelper.Apply(Root, State.Theme);
         SyncQuickToggleColumns();
     }
 
-    internal void ToggleFromTray(bool activate)
+    internal async Task ToggleFromTrayAsync(bool activate)
     {
         if (shown)
             Hide();
         else
-            Show(newAnchor: true, activate: activate);
+            await ShowAsync(activate);
     }
 
-    internal void ShowFromApp()
-    {
-        State.Refresh();
-        Show(newAnchor: true, activate: true);
-    }
+    internal Task ShowFromAppAsync() => ShowAsync(activate: true);
 
     internal void HideImmediately()
     {
@@ -92,11 +89,7 @@ public sealed partial class FlyoutWindow : Window
             Hide();
     }
 
-    internal void OnDesktopLayoutChanged()
-    {
-        if (shown)
-            Resize();
-    }
+    internal void OnDesktopLayoutChanged() => QueueResize();
 
     internal void CloseForExit()
     {
@@ -112,7 +105,6 @@ public sealed partial class FlyoutWindow : Window
         AppWindow.Closing -= OnClosing;
         Activated -= OnActivated;
         SystemBackdrop = null;
-        compactBackdrop = null;
         Close();
     }
 
@@ -136,8 +128,23 @@ public sealed partial class FlyoutWindow : Window
             or nameof(HeadphoneState.HasHeadsets)
             or nameof(HeadphoneState.OfflineHint))
         {
-            Resize();
+            QueueResize();
         }
+    }
+
+    private void QueueResize()
+    {
+        if (resizeQueued || exiting || !shown || !AppWindow.IsVisible)
+            return;
+
+        resizeQueued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            resizeQueued = false;
+            if (exiting || !shown)
+                return;
+            _ = RunIpcAsync("Flyout placement", () => ResizeAsync());
+        });
     }
 
     private void SyncQuickToggleColumns()
@@ -149,24 +156,21 @@ public sealed partial class FlyoutWindow : Window
         Grid.SetColumnSpan(VoiceFocusToggle, !hasSpeak && hasVoice ? 2 : 1);
     }
 
-    private void Show(bool newAnchor, bool activate)
+    private async Task ShowAsync(bool activate)
     {
         if (exiting)
             return;
 
+        int version = ++showVersion;
         dismissTimer.Stop();
 
         var presenter = (OverlappedPresenter)AppWindow.Presenter;
         if (presenter.HasBorder)
         {
             presenter.SetBorderAndTitleBar(false, false);
-            Native.ConfigurePanelFrame(hwnd);
+            WindowInterop.ConfigurePanelFrame(hwnd);
         }
-        if (compactBackdrop is null)
-        {
-            compactBackdrop = new CompactBackdrop(hwnd, CompactSurface);
-            SystemBackdrop = compactBackdrop;
-        }
+        SystemBackdrop ??= new CompactBackdrop(hwnd, CompactSurface);
         presenter.IsAlwaysOnTop = true;
         Root.IsHitTestVisible = true;
         shown = true;
@@ -174,17 +178,35 @@ public sealed partial class FlyoutWindow : Window
         ThemeHelper.Apply(Root, State.Theme);
         Bindings.Update();
         SyncQuickToggleColumns();
-        Resize(newAnchor, slideIn: newAnchor);
+        try
+        {
+            await ResizeAsync(newAnchor: true, slideIn: true);
+            if (exiting || !shown || version != showVersion)
+                return;
 
-        if (!activate && Native.Call<bool>(new { action = "watch_outside_clicks", watch = true }))
-        {
-            watchingOutsideClicks = true;
-            AppWindow.Show(activateWindow: false);
+            if (!activate)
+            {
+                watchingOutsideClicks = await client.CallAsync<bool>(new { action = "watch_outside_clicks", watch = true });
+                if (exiting || !shown || version != showVersion)
+                {
+                    StopWatchingOutsideClicks();
+                    return;
+                }
+            }
+
+            if (watchingOutsideClicks && !activate)
+                AppWindow.Show(activateWindow: false);
+            else
+            {
+                StopWatchingOutsideClicks();
+                Activate();
+            }
         }
-        else
+        catch (InvalidOperationException)
         {
-            StopWatchingOutsideClicks();
-            Activate();
+            if (!exiting && version == showVersion)
+                Hide(animate: false);
+            throw;
         }
 
         DispatcherQueue.TryEnqueue(() =>
@@ -202,6 +224,7 @@ public sealed partial class FlyoutWindow : Window
             return;
 
         shown = false;
+        ++showVersion;
         Root.IsHitTestVisible = false;
         StopWatchingOutsideClicks();
         dismissTimer.Stop();
@@ -225,7 +248,7 @@ public sealed partial class FlyoutWindow : Window
         if (watchingOutsideClicks)
         {
             watchingOutsideClicks = false;
-            Native.Run(new { action = "watch_outside_clicks", watch = false });
+            client.Post(new { action = "watch_outside_clicks", watch = false });
         }
     }
 
@@ -247,22 +270,49 @@ public sealed partial class FlyoutWindow : Window
         }
         else if (shown)
         {
-            if (Native.Call<bool>(new { action = "pointer_over_tray", require_press = false }))
-                dismissTimer.Start();
-            else
-                DispatcherQueue.TryEnqueue(DismissIfInactive);
+            int version = showVersion;
+            _ = RunIpcAsync("Flyout activation", async () =>
+            {
+                bool overTray = await client.CallAsync<bool>(new { action = "pointer_over_tray", require_press = false });
+                if (exiting || !shown || active || version != showVersion)
+                    return;
+                if (overTray)
+                    dismissTimer.Start();
+                else
+                    await DismissIfInactiveAsync();
+            });
         }
     }
 
-    private void DismissIfInactive()
+    private Task DismissIfInactiveAsync()
     {
-        if (shown && !active && !watchingOutsideClicks)
+        if (exiting || !shown || active || watchingOutsideClicks)
+            return Task.CompletedTask;
+
+        int version = showVersion;
+        return RunIpcAsync("Flyout dismissal", async () =>
         {
-            if (Native.OwnsForegroundWindow(hwnd) ||
-                Native.Call<bool>(new { action = "pointer_over_tray", require_press = true }))
+            bool keepOpen = WindowInterop.OwnsForegroundWindow(hwnd) ||
+                await client.CallAsync<bool>(new { action = "pointer_over_tray", require_press = true });
+            if (exiting || !shown || active || watchingOutsideClicks || version != showVersion)
+                return;
+            if (keepOpen)
                 dismissTimer.Start();
             else
                 Hide();
+        });
+    }
+
+    private async Task RunIpcAsync(string context, Func<Task> operation)
+    {
+        try
+        {
+            await operation();
+        }
+        catch (InvalidOperationException error)
+        {
+            if (!exiting)
+                Program.LogCrash(context, error);
         }
     }
 
@@ -272,12 +322,13 @@ public sealed partial class FlyoutWindow : Window
             return;
         args.Handled = true;
         Hide();
-        Native.Run(new { action = "focus_tray" });
+        client.Post(new { action = "focus_tray" });
     }
 
     private void OnNoiseModeChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!shown || !Root.IsLoaded || NoiseSegmented.SelectedItem is not SegmentedItem { Tag: string mode })
+        if (!shown || !Root.IsLoaded || NoiseSegmented.SelectedItem is not SegmentedItem { Tag: string raw } ||
+            !Enum.TryParse<NoiseMode>(raw, ignoreCase: true, out var mode))
             return;
         State.SetNoiseMode(mode);
     }

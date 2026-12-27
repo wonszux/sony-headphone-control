@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{App, Connection, Wake, set_wake, start, stop, with_app};
+use super::{App, Connection, Wake, start, stop, with_app};
 use crate::{
     Result,
     bluetooth::address_text,
@@ -92,6 +92,9 @@ enum Command {
     },
     WatchOutsideClicks {
         watch: bool,
+    },
+    SetFrontend {
+        process_id: u32,
     },
     FocusTray,
 }
@@ -201,20 +204,12 @@ fn ffi_reply(action: impl FnOnce() -> Result<Value>) -> *mut c_char {
     }
 }
 
-// Host calls xm6_start, xm6_set_wake, xm6_invoke, and xm6_stop exclusively on the UI/STA thread.
+// Host calls xm6_start, xm6_invoke, and xm6_stop exclusively on the tray STA thread.
 #[unsafe(no_mangle)]
 extern "C" fn xm6_start(wake: Option<Wake>) -> *mut c_char {
     ffi_reply(|| {
         let wake = wake.ok_or("A dispatcher wake callback is required.")?;
-        value(start(Some(wake))?)
-    })
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn xm6_set_wake(wake: Option<Wake>) -> *mut c_char {
-    ffi_reply(|| {
-        set_wake(wake)?;
-        value(())
+        value(start(wake)?)
     })
 }
 
@@ -356,6 +351,10 @@ impl App {
                     && tray::over_icon(self.tray.hwnd, tray::cursor()),
             ),
             Command::WatchOutsideClicks { watch } => value(self.tray.watch_outside_clicks(watch)),
+            Command::SetFrontend { process_id } => {
+                self.tray.set_frontend(process_id);
+                value(())
+            }
             Command::FocusTray => {
                 self.tray.focus();
                 value(())
@@ -430,15 +429,10 @@ impl App {
             }
         });
 
-        let switches = [
-            SwitchSetting::Dsee,
-            SwitchSetting::SpeakToChat,
-            SwitchSetting::PauseOnRemoval,
-            SwitchSetting::HeadGestures,
-        ]
-        .into_iter()
-        .filter_map(|switch| switch.read(state).map(|enabled| (switch, enabled)))
-        .collect();
+        let switches = SwitchSetting::ALL
+            .into_iter()
+            .filter_map(|switch| switch.read(state).map(|enabled| (switch, enabled)))
+            .collect();
 
         let settings = state
             .settings

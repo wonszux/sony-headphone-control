@@ -1,6 +1,6 @@
 [package]
 name = "xm6-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Native Windows core for Sony WH-1000XM6 headphones"
@@ -30,6 +30,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [profile.dev]
 debug = 0

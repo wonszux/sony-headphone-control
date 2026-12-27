@@ -1,6 +1,4 @@
 // Acrylic animated tray context menu anchored to the notification icon.
-// Detaches DesktopAcrylicBackdrop on hide to release compositor resources while avoiding
-// WinUI Window recreation leaks.
 // Adapted from Sonago (MIT License). See NOTICE.
 
 using System.ComponentModel;
@@ -25,6 +23,7 @@ public sealed partial class TrayMenuWindow : Window
     private readonly Action<string?> openMain;
     private readonly Action requestExit;
     private readonly Action onHidden;
+    private readonly UiClient client;
     private readonly UISettings uiSettings = new();
     private readonly SlideAnimator animator = new();
     private RectInt32 restingBounds;
@@ -32,16 +31,19 @@ public sealed partial class TrayMenuWindow : Window
     private Action? afterDismiss;
     private bool shown;
     private bool exiting;
+    private int showVersion;
 
     internal bool IsShown => shown;
 
     internal TrayMenuWindow(
         HeadphoneState state,
+        UiClient client,
         Action<string?> openMain,
         Action requestExit,
         Action onHidden)
     {
         State = state;
+        this.client = client;
         this.openMain = openMain;
         this.requestExit = requestExit;
         this.onHidden = onHidden;
@@ -55,7 +57,7 @@ public sealed partial class TrayMenuWindow : Window
         presenter.IsAlwaysOnTop = true;
         AppWindow.SetPresenter(presenter);
         AppWindow.IsShownInSwitchers = false;
-        Native.DisableWindowTransitions(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        WindowInterop.DisableWindowTransitions(WinRT.Interop.WindowNative.GetWindowHandle(this));
 
         ThemeHelper.Apply(Root, State.Theme);
         State.PropertyChanged += OnStatePropertyChanged;
@@ -79,25 +81,28 @@ public sealed partial class TrayMenuWindow : Window
             ThemeHelper.Apply(Root, State.Theme);
     }
 
-    internal void ShowAtTray()
+    internal async Task ShowAtTrayAsync()
     {
         if (exiting || afterDismiss is not null)
             return;
 
-        SystemBackdrop ??= new DesktopAcrylicBackdrop();
+        int version = ++showVersion;
         ThemeHelper.Apply(Root, State.Theme);
         Bindings.Update();
         Root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var content = Root.DesiredSize;
         var frame = AppWindow.Size;
-        var client = AppWindow.ClientSize;
-        double scale = Math.Max(96u, Native.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96d;
-        var place = Native.Call<Placement>(new
+        var clientSize = AppWindow.ClientSize;
+        double scale = Math.Max(96u, WindowInterop.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96d;
+        var place = await client.CallAsync<Placement>(new
         {
             action = "place_tray_menu",
-            width = (int)Math.Ceiling(content.Width + Math.Max(0, frame.Width - client.Width) / scale),
-            height = (int)Math.Ceiling(content.Height + Math.Max(0, frame.Height - client.Height) / scale)
+            width = (int)Math.Ceiling(content.Width + Math.Max(0, frame.Width - clientSize.Width) / scale),
+            height = (int)Math.Ceiling(content.Height + Math.Max(0, frame.Height - clientSize.Height) / scale)
         });
+        if (exiting || version != showVersion)
+            return;
+
         var bounds = new RectInt32(place.X, place.Y, place.Width, place.Height);
         var outward = place.Outward;
         int distance = (int)Math.Round(SlideDistanceDip * place.Dpi / 96d);
@@ -135,6 +140,7 @@ public sealed partial class TrayMenuWindow : Window
 
     private void Dismiss(Action? completion)
     {
+        ++showVersion;
         if (!shown || exiting)
             return;
 
@@ -174,8 +180,8 @@ public sealed partial class TrayMenuWindow : Window
         AppWindow.Hide();
         var completion = afterDismiss;
         afterDismiss = null;
-        onHidden();
         completion?.Invoke();
+        onHidden();
     }
 
     internal void CloseForExit()
@@ -206,14 +212,14 @@ public sealed partial class TrayMenuWindow : Window
     {
         args.Handled = true;
         Dismiss();
-        Native.Run(new { action = "focus_tray" });
+        client.Post(new { action = "focus_tray" });
     }
 
     private void Open(object sender, RoutedEventArgs args) => Dismiss(() => openMain("overview"));
     private void OpenSettings(object sender, RoutedEventArgs args) => Dismiss(() => openMain("settings"));
-    private void SelectAnc(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("cancel"));
-    private void SelectAmbient(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("ambient"));
-    private void SelectOff(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode("off"));
+    private void SelectAnc(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode(NoiseMode.Cancel));
+    private void SelectAmbient(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode(NoiseMode.Ambient));
+    private void SelectOff(object sender, RoutedEventArgs args) => Dismiss(() => State.SetNoiseMode(NoiseMode.Off));
     private void ToggleConnection(object sender, RoutedEventArgs args) => Dismiss(() => State.ToggleConnection());
     private void Exit(object sender, RoutedEventArgs args) => Dismiss(requestExit);
 }

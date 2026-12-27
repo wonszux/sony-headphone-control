@@ -30,11 +30,11 @@ public sealed partial class DevicesPage : UserControl
     private void SyncCombos()
     {
         if (State.HasAutoPower)
-            ThemeHelper.SelectComboByTag(AutoPowerCombo, State.AutoPowerValue.ToString());
+            ThemeHelper.SelectComboByTag(AutoPowerCombo, State.AutoPowerValue);
         if (State.HasNoiseButton)
-            ThemeHelper.SelectComboByTag(NoiseButtonCombo, State.NoiseButtonValue.ToString());
+            ThemeHelper.SelectComboByTag(NoiseButtonCombo, State.NoiseButtonValue);
         if (State.HasGuidanceVolume)
-            ThemeHelper.SelectComboByTag(GuidanceVolumeCombo, State.GuidanceVolumeValue.ToString());
+            ThemeHelper.SelectComboByTag(GuidanceVolumeCombo, State.GuidanceVolumeValue);
     }
 
     private void OnRefreshDevicesClicked(object sender, RoutedEventArgs args) => State.RefreshDevices();

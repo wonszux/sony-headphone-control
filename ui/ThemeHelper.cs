@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -45,6 +46,9 @@ public static class ThemeHelper
             _ => TitleBarTheme.UseDefaultAppMode
         };
     }
+
+    internal static void SelectComboByTag(ComboBox combo, int target, int fallbackIndex = -1) =>
+        SelectComboByTag(combo, target.ToString(CultureInfo.InvariantCulture), fallbackIndex);
 
     internal static void SelectComboByTag(ComboBox combo, string target, int fallbackIndex = -1)
     {

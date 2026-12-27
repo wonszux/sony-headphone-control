@@ -124,21 +124,21 @@ impl BatteryAlerts {
     ) -> Option<BatteryAlert> {
         let previous = self.last.replace(battery);
         match battery.charging {
-            1 => {
+            Battery::CHARGING => {
                 self.saw_charge = true;
                 if self.lowest_alert.is_some_and(|level| battery.level > level) {
                     self.lowest_alert = None;
                 }
                 return None;
             }
-            3 => {
+            Battery::FULL => {
                 self.lowest_alert = None;
                 return (std::mem::take(&mut self.saw_charge)
                     && preferences.full_charge
                     && battery.level == 100)
                     .then_some(BatteryAlert::Full);
             }
-            0 => self.saw_charge = false,
+            Battery::DISCHARGING => self.saw_charge = false,
             _ => return None,
         }
         // A rise also covers charging while the computer could not read the headset.

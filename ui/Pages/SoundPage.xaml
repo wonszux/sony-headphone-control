@@ -81,9 +81,9 @@
                               SelectedIndex="{x:Bind State.SpeakSensitivityIndex, Mode=OneWay}"
                               SelectionChanged="OnSpeakSensitivityChanged"
                               AutomationProperties.Name="Voice detection sensitivity">
-                        <ComboBoxItem Content="Automatic" Tag="0" />
-                        <ComboBoxItem Content="High" Tag="1" />
-                        <ComboBoxItem Content="Low" Tag="2" />
+                        <ComboBoxItem Content="Automatic" />
+                        <ComboBoxItem Content="High" />
+                        <ComboBoxItem Content="Low" />
                     </ComboBox>
                 </controls:SettingsCard>
 
@@ -98,10 +98,10 @@
                               SelectedIndex="{x:Bind State.SpeakResumeIndex, Mode=OneWay}"
                               SelectionChanged="OnSpeakResumeChanged"
                               AutomationProperties.Name="Speak-to-Chat resume delay">
-                        <ComboBoxItem Content="Short delay" Tag="0" />
-                        <ComboBoxItem Content="Medium delay" Tag="1" />
-                        <ComboBoxItem Content="Long delay" Tag="2" />
-                        <ComboBoxItem Content="Manually" Tag="3" />
+                        <ComboBoxItem Content="Short delay" />
+                        <ComboBoxItem Content="Medium delay" />
+                        <ComboBoxItem Content="Long delay" />
+                        <ComboBoxItem Content="Manually" />
                     </ComboBox>
                 </controls:SettingsCard>
 
@@ -116,10 +116,10 @@
                               SelectedIndex="{x:Bind State.SpatialUpmixIndex, Mode=OneWay}"
                               SelectionChanged="OnSpatialUpmixChanged"
                               AutomationProperties.Name="Spatial upmix">
-                        <ComboBoxItem Content="Off" Tag="0" />
-                        <ComboBoxItem Content="Cinema" Tag="1" />
-                        <ComboBoxItem Content="Game" Tag="2" />
-                        <ComboBoxItem Content="Music" Tag="3" />
+                        <ComboBoxItem Content="Off" />
+                        <ComboBoxItem Content="Cinema" />
+                        <ComboBoxItem Content="Game" />
+                        <ComboBoxItem Content="Music" />
                     </ComboBox>
                 </controls:SettingsCard>
 
@@ -159,9 +159,9 @@
                               SelectedIndex="{x:Bind State.BackgroundRoomIndex, Mode=OneWay}"
                               SelectionChanged="OnBackgroundRoomChanged"
                               AutomationProperties.Name="Background music room size">
-                        <ComboBoxItem Content="Small" Tag="0" />
-                        <ComboBoxItem Content="Medium" Tag="1" />
-                        <ComboBoxItem Content="Large" Tag="2" />
+                        <ComboBoxItem Content="Small" />
+                        <ComboBoxItem Content="Medium" />
+                        <ComboBoxItem Content="Large" />
                     </ComboBox>
                 </controls:SettingsCard>
             </StackPanel>

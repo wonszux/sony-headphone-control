@@ -26,6 +26,9 @@ jobs:
       - name: Test Rust core
         run: cargo test --locked
 
+      - name: Test C# IPC, state, and lifecycle
+        run: dotnet test tests/HeadphoneControl.Tests/HeadphoneControl.Tests.csproj -c Release -p:RestoreLockedMode=true
+
       - name: Build WinUI 3 app (Release win-x64)
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

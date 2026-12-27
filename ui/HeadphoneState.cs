@@ -1,5 +1,5 @@
 // Observable single-source-of-truth state and typed command facade over xm6_core.dll.
-// Kept free of Microsoft.UI.Xaml.* types so state logic stays clean and testable.
+// Kept free of Microsoft.UI.Xaml.* types so state logic stays clean and unit-testable.
 
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -34,219 +34,44 @@ public abstract class ObservableBase : INotifyPropertyChanged
 
 public sealed class HeadsetItem : ObservableBase
 {
-    private string description = "";
-    private bool canConnect;
-
     public ulong Address { get; init; }
-    public string Name => "WH-1000XM6";
+    public string Name { get; init; } = "WH-1000XM6";
 
-    public string Description
-    {
-        get => description;
-        internal set => SetProperty(ref description, value);
-    }
-
-    public bool CanConnect
-    {
-        get => canConnect;
-        internal set => SetProperty(ref canConnect, value);
-    }
+    public string Description { get; internal set => SetProperty(ref field, value); } = "";
+    public bool CanConnect { get; internal set => SetProperty(ref field, value); }
 }
 
 public sealed class MultipointDeviceItem : ObservableBase
 {
-    private string name = "";
-    private string description = "";
-    private string glyph = "\uE702";
-    private bool showSwitchAudio;
-    private bool canSwitchAudio;
-    private bool showLinkAction;
-    private string linkActionLabel = "";
-    private bool canLinkAction;
-    private string linkOperation = "";
-
     public string Address { get; init; } = "";
 
-    public string Name
-    {
-        get => name;
-        internal set => SetProperty(ref name, value);
-    }
-
-    public string Description
-    {
-        get => description;
-        internal set => SetProperty(ref description, value);
-    }
-
-    public string Glyph
-    {
-        get => glyph;
-        internal set => SetProperty(ref glyph, value);
-    }
-
-    public bool ShowSwitchAudio
-    {
-        get => showSwitchAudio;
-        internal set => SetProperty(ref showSwitchAudio, value);
-    }
-
-    public bool CanSwitchAudio
-    {
-        get => canSwitchAudio;
-        internal set => SetProperty(ref canSwitchAudio, value);
-    }
-
-    public bool ShowLinkAction
-    {
-        get => showLinkAction;
-        internal set => SetProperty(ref showLinkAction, value);
-    }
-
-    public string LinkActionLabel
-    {
-        get => linkActionLabel;
-        internal set => SetProperty(ref linkActionLabel, value);
-    }
-
-    public bool CanLinkAction
-    {
-        get => canLinkAction;
-        internal set => SetProperty(ref canLinkAction, value);
-    }
-
-    public string LinkOperation
-    {
-        get => linkOperation;
-        internal set => SetProperty(ref linkOperation, value);
-    }
+    public string Name { get; internal set => SetProperty(ref field, value); } = "";
+    public string Description { get; internal set => SetProperty(ref field, value); } = "";
+    public string Glyph { get; internal set => SetProperty(ref field, value); } = "\uE702";
+    public bool ShowSwitchAudio { get; internal set => SetProperty(ref field, value); }
+    public bool CanSwitchAudio { get; internal set => SetProperty(ref field, value); }
+    public bool ShowLinkAction { get; internal set => SetProperty(ref field, value); }
+    public string LinkActionLabel { get; internal set => SetProperty(ref field, value); } = "";
+    public bool CanLinkAction { get; internal set => SetProperty(ref field, value); }
+    public string LinkOperation { get; internal set => SetProperty(ref field, value); } = "";
 }
 
-public sealed class HeadphoneState : ObservableBase
+public sealed class HeadphoneState : ObservableBase, IDisposable
 {
-    private readonly Action<object> invokeCore;
+    private readonly Func<object, Task> invokeCore;
     private readonly Func<Snapshot> fetchSnapshot;
     private readonly Action scheduleAmbientCommit;
     private readonly Action cancelAmbientCommit;
+    private readonly Action<Exception>? onUnexpectedError;
 
     private Snapshot snapshot;
+    private Task preferenceGate = Task.CompletedTask;
     private string? localError;
     private int? pendingAmbientLevel;
-
-    // Backing fields for observable properties (notify only when changed).
-    private string connection = "offline";
-    private string connectionLabel = "Disconnected";
-    private ConnectionStatusKind statusKind = ConnectionStatusKind.Offline;
-    private bool isConnected;
-    private bool isOffline = true;
-    private bool activeControls;
-    private bool hasFirmware;
-    private string firmwareLabel = "";
-    private bool hasBattery;
-    private string batteryGlyph = "\uE83F";
-    private string batteryPercentText = "";
-    private bool isCharging;
-    private bool canDisconnect;
-    private string disconnectLabel = "Disconnect";
-    private string trayConnectionLabel = "Connect";
-    private string trayConnectionGlyph = "\uE702";
-    private bool trayConnectionEnabled;
-    private string errorMessage = "";
-    private bool hasError;
-    private string theme = "system";
-
-    // Offline section
-    private string offlineHint = "";
-    private string mainOfflineDescription = "";
-    private bool hasHeadsets;
-    private bool connectButtonEnabled;
-    private bool scanButtonEnabled = true;
-
-    // Noise control
-    private bool hasNoise;
-    private bool showNoiseUnavailable;
-    private string noiseUnavailableText = "";
-    private int noiseModeIndex = -1;
-    private bool canChangeNoise;
-    private bool isAncSelected;
-    private bool isAmbientSelected;
-    private bool isOffSelected;
-    private bool isAmbientMode;
-    private bool showAmbientSlider;
-    private double ambientSliderValue = 1;
-    private string ambientLevelText = "1 / 20";
-    private bool focusVoice;
-    private bool showAutoAmbient;
-    private bool autoAmbient;
-    private bool showAutoSensitivity;
-    private int autoSensitivityIndex;
-
-    // Quick settings & playback
-    private bool hasSpeakToChat;
-    private bool speakToChat;
-    private bool hasDsee;
-    private bool dsee;
-    private bool hasQuickSettings;
-    private bool hasFlyoutQuickToggles;
-    private bool hasPlaybackSection;
-    private bool hasTransportControls;
-    private bool canTransport;
     private bool isPaused = true;
-    private string playPauseGlyph = "\uE768";
-    private string playPauseTooltip = "Play";
-    private bool hasVolumeControls;
     private int currentVolume;
-    private string volumeText = "0 / 30";
-    private bool canVolumeDown;
-    private bool canVolumeUp;
-
-    // Sound / EQ / Effects
-    private bool hasEq;
-    private bool showEqUnavailable;
-    private string eqUnavailableText = "";
-    private bool hasEffectsSection;
-    private bool hasSpeakDetails;
-    private int speakSensitivityIndex;
-    private int speakResumeIndex;
-    private bool hasSpatialUpmix;
-    private int spatialUpmixIndex;
-    private bool hasCinema;
-    private bool cinemaOn;
-    private bool cinemaEnabled;
-    private string cinemaDescription = "Spatial sound for movies";
-    private bool hasBackgroundMusic;
-    private bool backgroundMusicOn;
-    private bool backgroundMusicEnabled;
-    private string backgroundMusicDescription = "Make audio sound like it’s playing around you";
-    private bool showBackgroundRoom;
-    private int backgroundRoomIndex;
-
-    // Devices & Headphone settings
-    private bool hasMultipoint;
-    private string multipointSummary = "";
-    private bool showMultipointUnavailable;
-    private string multipointUnavailableText = "";
-    private bool hasHeadphoneSettings;
-    private bool hasMultipointToggle;
-    private bool multipointEnabled;
-    private bool hasTouchPanel;
-    private bool touchPanelEnabled;
-    private bool hasSidetone;
-    private bool sidetoneEnabled;
-    private bool hasWearPause;
-    private bool wearPauseEnabled;
-    private bool hasHeadGestures;
-    private bool headGesturesEnabled;
-    private bool hasAutoPower;
-    private int autoPowerValue;
     private int autoPowerFallback;
-    private bool hasNoiseButton;
-    private int noiseButtonValue;
-    private bool hasGuidanceVolume;
-    private int guidanceVolumeValue;
-    private bool hasCodec;
-    private string codecLabel = "";
-    private bool hasPowerOff;
+    private bool disposed;
 
     public ObservableCollection<HeadsetItem> PairedHeadsets { get; } = [];
     public ObservableCollection<MultipointDeviceItem> MultipointDevices { get; } = [];
@@ -255,14 +80,16 @@ public sealed class HeadphoneState : ObservableBase
 
     internal HeadphoneState(
         Func<Snapshot> fetchSnapshot,
-        Action<object> invokeCore,
+        Func<object, Task> invokeCore,
         Action scheduleAmbientCommit,
-        Action cancelAmbientCommit)
+        Action cancelAmbientCommit,
+        Action<Exception>? onUnexpectedError = null)
     {
         this.fetchSnapshot = fetchSnapshot;
         this.invokeCore = invokeCore;
         this.scheduleAmbientCommit = scheduleAmbientCommit;
         this.cancelAmbientCommit = cancelAmbientCommit;
+        this.onUnexpectedError = onUnexpectedError;
         snapshot = fetchSnapshot();
         Apply(snapshot);
     }
@@ -270,125 +97,143 @@ public sealed class HeadphoneState : ObservableBase
     internal Snapshot CurrentSnapshot => snapshot;
     internal PreferencesDto Preferences => snapshot.Preferences;
 
-    public string Connection { get => connection; private set => SetProperty(ref connection, value); }
-    public string ConnectionLabel { get => connectionLabel; private set => SetProperty(ref connectionLabel, value); }
-    public ConnectionStatusKind StatusKind { get => statusKind; private set => SetProperty(ref statusKind, value); }
-    public bool IsConnected { get => isConnected; private set => SetProperty(ref isConnected, value); }
-    public bool IsOffline { get => isOffline; private set => SetProperty(ref isOffline, value); }
-    public bool ActiveControls { get => activeControls; private set => SetProperty(ref activeControls, value); }
-    public bool HasFirmware { get => hasFirmware; private set => SetProperty(ref hasFirmware, value); }
-    public string FirmwareLabel { get => firmwareLabel; private set => SetProperty(ref firmwareLabel, value); }
-    public bool HasBattery { get => hasBattery; private set => SetProperty(ref hasBattery, value); }
-    public string BatteryGlyph { get => batteryGlyph; private set => SetProperty(ref batteryGlyph, value); }
-    public string BatteryPercentText { get => batteryPercentText; private set => SetProperty(ref batteryPercentText, value); }
-    public bool IsCharging { get => isCharging; private set => SetProperty(ref isCharging, value); }
-    public bool CanDisconnect { get => canDisconnect; private set => SetProperty(ref canDisconnect, value); }
-    public string DisconnectLabel { get => disconnectLabel; private set => SetProperty(ref disconnectLabel, value); }
-    public string TrayConnectionLabel { get => trayConnectionLabel; private set => SetProperty(ref trayConnectionLabel, value); }
-    public string TrayConnectionGlyph { get => trayConnectionGlyph; private set => SetProperty(ref trayConnectionGlyph, value); }
-    public bool TrayConnectionEnabled { get => trayConnectionEnabled; private set => SetProperty(ref trayConnectionEnabled, value); }
-    public string ErrorMessage { get => errorMessage; private set => SetProperty(ref errorMessage, value); }
-    public bool HasError { get => hasError; private set => SetProperty(ref hasError, value); }
-    public string Theme { get => theme; private set => SetProperty(ref theme, value); }
+    public string ConnectionLabel { get; private set => SetProperty(ref field, value); } = "Disconnected";
+    public ConnectionStatusKind StatusKind { get; private set => SetProperty(ref field, value); } = ConnectionStatusKind.Offline;
+    public bool IsConnected { get; private set => SetProperty(ref field, value); }
+    public bool IsOffline { get; private set => SetProperty(ref field, value); } = true;
+    public bool ActiveControls { get; private set => SetProperty(ref field, value); }
+    public bool HasFirmware { get; private set => SetProperty(ref field, value); }
+    public string FirmwareLabel { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasBattery { get; private set => SetProperty(ref field, value); }
+    public string BatteryGlyph { get; private set => SetProperty(ref field, value); } = "\uE83F";
+    public string BatteryPercentText { get; private set => SetProperty(ref field, value); } = "";
+    public bool IsCharging { get; private set => SetProperty(ref field, value); }
+    public bool CanDisconnect { get; private set => SetProperty(ref field, value); }
+    public string DisconnectLabel { get; private set => SetProperty(ref field, value); } = "Disconnect";
+    public string TrayConnectionLabel { get; private set => SetProperty(ref field, value); } = "Connect";
+    public string TrayConnectionGlyph { get; private set => SetProperty(ref field, value); } = "\uE702";
+    public bool TrayConnectionEnabled { get; private set => SetProperty(ref field, value); }
+    public string ErrorMessage { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasError { get; private set => SetProperty(ref field, value); }
+    public string Theme { get; private set => SetProperty(ref field, value); } = "system";
 
-    public string OfflineHint { get => offlineHint; private set => SetProperty(ref offlineHint, value); }
-    public string MainOfflineDescription { get => mainOfflineDescription; private set => SetProperty(ref mainOfflineDescription, value); }
-    public bool HasHeadsets { get => hasHeadsets; private set => SetProperty(ref hasHeadsets, value); }
-    public bool ConnectButtonEnabled { get => connectButtonEnabled; private set => SetProperty(ref connectButtonEnabled, value); }
-    public bool ScanButtonEnabled { get => scanButtonEnabled; private set => SetProperty(ref scanButtonEnabled, value); }
+    // Offline section
+    public string OfflineHint { get; private set => SetProperty(ref field, value); } = "";
+    public string MainOfflineDescription { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasHeadsets { get; private set => SetProperty(ref field, value); }
+    public bool ConnectButtonEnabled { get; private set => SetProperty(ref field, value); }
+    public bool ScanButtonEnabled { get; private set => SetProperty(ref field, value); } = true;
 
-    public bool HasNoise { get => hasNoise; private set => SetProperty(ref hasNoise, value); }
-    public bool ShowNoiseUnavailable { get => showNoiseUnavailable; private set => SetProperty(ref showNoiseUnavailable, value); }
-    public string NoiseUnavailableText { get => noiseUnavailableText; private set => SetProperty(ref noiseUnavailableText, value); }
-    public int NoiseModeIndex { get => noiseModeIndex; private set => SetProperty(ref noiseModeIndex, value); }
-    public bool CanChangeNoise { get => canChangeNoise; private set => SetProperty(ref canChangeNoise, value); }
-    public bool IsAncSelected { get => isAncSelected; private set => SetProperty(ref isAncSelected, value); }
-    public bool IsAmbientSelected { get => isAmbientSelected; private set => SetProperty(ref isAmbientSelected, value); }
-    public bool IsOffSelected { get => isOffSelected; private set => SetProperty(ref isOffSelected, value); }
-    public bool IsAmbientMode { get => isAmbientMode; private set => SetProperty(ref isAmbientMode, value); }
-    public bool ShowAmbientSlider { get => showAmbientSlider; private set => SetProperty(ref showAmbientSlider, value); }
-    public double AmbientSliderValue { get => ambientSliderValue; private set => SetProperty(ref ambientSliderValue, value); }
-    public string AmbientLevelText { get => ambientLevelText; private set => SetProperty(ref ambientLevelText, value); }
-    public bool FocusVoice { get => focusVoice; private set => SetProperty(ref focusVoice, value); }
-    public bool ShowAutoAmbient { get => showAutoAmbient; private set => SetProperty(ref showAutoAmbient, value); }
-    public bool AutoAmbient { get => autoAmbient; private set => SetProperty(ref autoAmbient, value); }
-    public bool ShowAutoSensitivity { get => showAutoSensitivity; private set => SetProperty(ref showAutoSensitivity, value); }
-    public int AutoSensitivityIndex { get => autoSensitivityIndex; private set => SetProperty(ref autoSensitivityIndex, value); }
+    // Noise control
+    public bool HasNoise { get; private set => SetProperty(ref field, value); }
+    public bool ShowNoiseUnavailable { get; private set => SetProperty(ref field, value); }
+    public string NoiseUnavailableText { get; private set => SetProperty(ref field, value); } = "";
+    public int NoiseModeIndex { get; private set => SetProperty(ref field, value); } = -1;
+    public bool CanChangeNoise { get; private set => SetProperty(ref field, value); }
+    public bool IsAncSelected { get; private set => SetProperty(ref field, value); }
+    public bool IsAmbientSelected { get; private set => SetProperty(ref field, value); }
+    public bool IsOffSelected { get; private set => SetProperty(ref field, value); }
+    public bool IsAmbientMode { get; private set => SetProperty(ref field, value); }
+    public bool ShowAmbientSlider { get; private set => SetProperty(ref field, value); }
+    public double AmbientSliderValue { get; private set => SetProperty(ref field, value); } = 1;
+    public string AmbientLevelText { get; private set => SetProperty(ref field, value); } = "1 / 20";
+    public bool FocusVoice { get; private set => SetProperty(ref field, value); }
+    public bool ShowAutoAmbient { get; private set => SetProperty(ref field, value); }
+    public bool AutoAmbient { get; private set => SetProperty(ref field, value); }
+    public bool ShowAutoSensitivity { get; private set => SetProperty(ref field, value); }
+    public int AutoSensitivityIndex { get; private set => SetProperty(ref field, value); }
 
-    public bool HasSpeakToChat { get => hasSpeakToChat; private set => SetProperty(ref hasSpeakToChat, value); }
-    public bool SpeakToChat { get => speakToChat; private set => SetProperty(ref speakToChat, value); }
-    public bool HasDsee { get => hasDsee; private set => SetProperty(ref hasDsee, value); }
-    public bool Dsee { get => dsee; private set => SetProperty(ref dsee, value); }
-    public bool HasQuickSettings { get => hasQuickSettings; private set => SetProperty(ref hasQuickSettings, value); }
-    public bool HasFlyoutQuickToggles { get => hasFlyoutQuickToggles; private set => SetProperty(ref hasFlyoutQuickToggles, value); }
-    public bool HasPlaybackSection { get => hasPlaybackSection; private set => SetProperty(ref hasPlaybackSection, value); }
-    public bool HasTransportControls { get => hasTransportControls; private set => SetProperty(ref hasTransportControls, value); }
-    public bool CanTransport { get => canTransport; private set => SetProperty(ref canTransport, value); }
-    public string PlayPauseGlyph { get => playPauseGlyph; private set => SetProperty(ref playPauseGlyph, value); }
-    public string PlayPauseTooltip { get => playPauseTooltip; private set => SetProperty(ref playPauseTooltip, value); }
-    public bool HasVolumeControls { get => hasVolumeControls; private set => SetProperty(ref hasVolumeControls, value); }
-    public string VolumeText { get => volumeText; private set => SetProperty(ref volumeText, value); }
-    public bool CanVolumeDown { get => canVolumeDown; private set => SetProperty(ref canVolumeDown, value); }
-    public bool CanVolumeUp { get => canVolumeUp; private set => SetProperty(ref canVolumeUp, value); }
+    // Quick settings & playback
+    public bool HasSpeakToChat { get; private set => SetProperty(ref field, value); }
+    public bool SpeakToChat { get; private set => SetProperty(ref field, value); }
+    public bool HasDsee { get; private set => SetProperty(ref field, value); }
+    public bool Dsee { get; private set => SetProperty(ref field, value); }
+    public bool HasQuickSettings { get; private set => SetProperty(ref field, value); }
+    public bool HasFlyoutQuickToggles { get; private set => SetProperty(ref field, value); }
+    public bool HasPlaybackSection { get; private set => SetProperty(ref field, value); }
+    public bool HasTransportControls { get; private set => SetProperty(ref field, value); }
+    public bool CanTransport { get; private set => SetProperty(ref field, value); }
+    public string PlayPauseGlyph { get; private set => SetProperty(ref field, value); } = "\uE768";
+    public string PlayPauseTooltip { get; private set => SetProperty(ref field, value); } = "Play";
+    public bool HasVolumeControls { get; private set => SetProperty(ref field, value); }
+    public string VolumeText { get; private set => SetProperty(ref field, value); } = "0 / 30";
+    public bool CanVolumeDown { get; private set => SetProperty(ref field, value); }
+    public bool CanVolumeUp { get; private set => SetProperty(ref field, value); }
 
-    public bool HasEq { get => hasEq; private set => SetProperty(ref hasEq, value); }
-    public bool ShowEqUnavailable { get => showEqUnavailable; private set => SetProperty(ref showEqUnavailable, value); }
-    public string EqUnavailableText { get => eqUnavailableText; private set => SetProperty(ref eqUnavailableText, value); }
-    public bool HasEffectsSection { get => hasEffectsSection; private set => SetProperty(ref hasEffectsSection, value); }
-    public bool HasSpeakDetails { get => hasSpeakDetails; private set => SetProperty(ref hasSpeakDetails, value); }
-    public int SpeakSensitivityIndex { get => speakSensitivityIndex; private set => SetProperty(ref speakSensitivityIndex, value); }
-    public int SpeakResumeIndex { get => speakResumeIndex; private set => SetProperty(ref speakResumeIndex, value); }
-    public bool HasSpatialUpmix { get => hasSpatialUpmix; private set => SetProperty(ref hasSpatialUpmix, value); }
-    public int SpatialUpmixIndex { get => spatialUpmixIndex; private set => SetProperty(ref spatialUpmixIndex, value); }
-    public bool HasCinema { get => hasCinema; private set => SetProperty(ref hasCinema, value); }
-    public bool CinemaOn { get => cinemaOn; private set => SetProperty(ref cinemaOn, value); }
-    public bool CinemaEnabled { get => cinemaEnabled; private set => SetProperty(ref cinemaEnabled, value); }
-    public string CinemaDescription { get => cinemaDescription; private set => SetProperty(ref cinemaDescription, value); }
-    public bool HasBackgroundMusic { get => hasBackgroundMusic; private set => SetProperty(ref hasBackgroundMusic, value); }
-    public bool BackgroundMusicOn { get => backgroundMusicOn; private set => SetProperty(ref backgroundMusicOn, value); }
-    public bool BackgroundMusicEnabled { get => backgroundMusicEnabled; private set => SetProperty(ref backgroundMusicEnabled, value); }
-    public string BackgroundMusicDescription { get => backgroundMusicDescription; private set => SetProperty(ref backgroundMusicDescription, value); }
-    public bool ShowBackgroundRoom { get => showBackgroundRoom; private set => SetProperty(ref showBackgroundRoom, value); }
-    public int BackgroundRoomIndex { get => backgroundRoomIndex; private set => SetProperty(ref backgroundRoomIndex, value); }
+    // Sound / EQ / Effects
+    public bool HasEq { get; private set => SetProperty(ref field, value); }
+    public bool ShowEqUnavailable { get; private set => SetProperty(ref field, value); }
+    public string EqUnavailableText { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasEffectsSection { get; private set => SetProperty(ref field, value); }
+    public bool HasSpeakDetails { get; private set => SetProperty(ref field, value); }
+    public int SpeakSensitivityIndex { get; private set => SetProperty(ref field, value); }
+    public int SpeakResumeIndex { get; private set => SetProperty(ref field, value); }
+    public bool HasSpatialUpmix { get; private set => SetProperty(ref field, value); }
+    public int SpatialUpmixIndex { get; private set => SetProperty(ref field, value); }
+    public bool HasCinema { get; private set => SetProperty(ref field, value); }
+    public bool CinemaOn { get; private set => SetProperty(ref field, value); }
+    public bool CinemaEnabled { get; private set => SetProperty(ref field, value); }
+    public string CinemaDescription { get; private set => SetProperty(ref field, value); } = "Spatial sound for movies";
+    public bool HasBackgroundMusic { get; private set => SetProperty(ref field, value); }
+    public bool BackgroundMusicOn { get; private set => SetProperty(ref field, value); }
+    public bool BackgroundMusicEnabled { get; private set => SetProperty(ref field, value); }
+    public string BackgroundMusicDescription { get; private set => SetProperty(ref field, value); } = "Make audio sound like it’s playing around you";
+    public bool ShowBackgroundRoom { get; private set => SetProperty(ref field, value); }
+    public int BackgroundRoomIndex { get; private set => SetProperty(ref field, value); }
 
-    public bool HasMultipoint { get => hasMultipoint; private set => SetProperty(ref hasMultipoint, value); }
-    public string MultipointSummary { get => multipointSummary; private set => SetProperty(ref multipointSummary, value); }
-    public bool ShowMultipointUnavailable { get => showMultipointUnavailable; private set => SetProperty(ref showMultipointUnavailable, value); }
-    public string MultipointUnavailableText { get => multipointUnavailableText; private set => SetProperty(ref multipointUnavailableText, value); }
-    public bool HasHeadphoneSettings { get => hasHeadphoneSettings; private set => SetProperty(ref hasHeadphoneSettings, value); }
-    public bool HasMultipointToggle { get => hasMultipointToggle; private set => SetProperty(ref hasMultipointToggle, value); }
-    public bool MultipointEnabled { get => multipointEnabled; private set => SetProperty(ref multipointEnabled, value); }
-    public bool HasTouchPanel { get => hasTouchPanel; private set => SetProperty(ref hasTouchPanel, value); }
-    public bool TouchPanelEnabled { get => touchPanelEnabled; private set => SetProperty(ref touchPanelEnabled, value); }
-    public bool HasSidetone { get => hasSidetone; private set => SetProperty(ref hasSidetone, value); }
-    public bool SidetoneEnabled { get => sidetoneEnabled; private set => SetProperty(ref sidetoneEnabled, value); }
-    public bool HasWearPause { get => hasWearPause; private set => SetProperty(ref hasWearPause, value); }
-    public bool WearPauseEnabled { get => wearPauseEnabled; private set => SetProperty(ref wearPauseEnabled, value); }
-    public bool HasHeadGestures { get => hasHeadGestures; private set => SetProperty(ref hasHeadGestures, value); }
-    public bool HeadGesturesEnabled { get => headGesturesEnabled; private set => SetProperty(ref headGesturesEnabled, value); }
-    public bool HasAutoPower { get => hasAutoPower; private set => SetProperty(ref hasAutoPower, value); }
-    public int AutoPowerValue { get => autoPowerValue; private set => SetProperty(ref autoPowerValue, value); }
-    public bool HasNoiseButton { get => hasNoiseButton; private set => SetProperty(ref hasNoiseButton, value); }
-    public int NoiseButtonValue { get => noiseButtonValue; private set => SetProperty(ref noiseButtonValue, value); }
-    public bool HasGuidanceVolume { get => hasGuidanceVolume; private set => SetProperty(ref hasGuidanceVolume, value); }
-    public int GuidanceVolumeValue { get => guidanceVolumeValue; private set => SetProperty(ref guidanceVolumeValue, value); }
-    public bool HasCodec { get => hasCodec; private set => SetProperty(ref hasCodec, value); }
-    public string CodecLabel { get => codecLabel; private set => SetProperty(ref codecLabel, value); }
-    public bool HasPowerOff { get => hasPowerOff; private set => SetProperty(ref hasPowerOff, value); }
+    // Devices & Headphone settings
+    public string MultipointSummary { get; private set => SetProperty(ref field, value); } = "";
+    public bool ShowMultipointUnavailable { get; private set => SetProperty(ref field, value); }
+    public string MultipointUnavailableText { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasHeadphoneSettings { get; private set => SetProperty(ref field, value); }
+    public bool HasMultipointToggle { get; private set => SetProperty(ref field, value); }
+    public bool MultipointEnabled { get; private set => SetProperty(ref field, value); }
+    public bool HasTouchPanel { get; private set => SetProperty(ref field, value); }
+    public bool TouchPanelEnabled { get; private set => SetProperty(ref field, value); }
+    public bool HasSidetone { get; private set => SetProperty(ref field, value); }
+    public bool SidetoneEnabled { get; private set => SetProperty(ref field, value); }
+    public bool HasWearPause { get; private set => SetProperty(ref field, value); }
+    public bool WearPauseEnabled { get; private set => SetProperty(ref field, value); }
+    public bool HasHeadGestures { get; private set => SetProperty(ref field, value); }
+    public bool HeadGesturesEnabled { get; private set => SetProperty(ref field, value); }
+    public bool HasAutoPower { get; private set => SetProperty(ref field, value); }
+    public int AutoPowerValue { get; private set => SetProperty(ref field, value); }
+    public bool HasNoiseButton { get; private set => SetProperty(ref field, value); }
+    public int NoiseButtonValue { get; private set => SetProperty(ref field, value); }
+    public bool HasGuidanceVolume { get; private set => SetProperty(ref field, value); }
+    public int GuidanceVolumeValue { get; private set => SetProperty(ref field, value); }
+    public bool HasCodec { get; private set => SetProperty(ref field, value); }
+    public string CodecLabel { get; private set => SetProperty(ref field, value); } = "";
+    public bool HasPowerOff { get; private set => SetProperty(ref field, value); }
 
-    internal void Refresh() => Apply(fetchSnapshot());
+    public void Dispose()
+    {
+        if (disposed)
+            return;
+
+        disposed = true;
+        CancelPendingAmbient();
+    }
+
+    internal void Refresh()
+    {
+        if (!disposed)
+            Apply(fetchSnapshot());
+    }
 
     internal void Apply(Snapshot state)
     {
+        if (disposed)
+            return;
+
         snapshot = state;
         bool connected = state.IsConnected;
         bool active = state.ActiveControls;
 
-        Connection = state.Connection;
         ConnectionLabel = state.ConnectionLabel;
         StatusKind = connected
             ? ConnectionStatusKind.Connected
-            : state.Connection is "connecting" or "reconnecting" or "searching"
+            : state.Connection is ConnectionState.Connecting or ConnectionState.Reconnecting or ConnectionState.Searching
                 ? ConnectionStatusKind.Busy
                 : ConnectionStatusKind.Offline;
         IsConnected = connected;
@@ -413,7 +258,7 @@ public sealed class HeadphoneState : ObservableBase
             IsCharging = false;
         }
 
-        bool disconnectable = state.Connection is "connected" or "connecting" or "reconnecting";
+        bool disconnectable = state.Connection is ConnectionState.Connected or ConnectionState.Connecting or ConnectionState.Reconnecting;
         CanDisconnect = disconnectable;
         DisconnectLabel = connected ? "Disconnect" : "Cancel";
         if (disconnectable)
@@ -426,7 +271,7 @@ public sealed class HeadphoneState : ObservableBase
         {
             TrayConnectionLabel = "Connect";
             TrayConnectionGlyph = "\uE702";
-            TrayConnectionEnabled = state.Headsets.Length > 0 && state.Connection == "offline";
+            TrayConnectionEnabled = state.Headsets.Length > 0 && state.Connection == ConnectionState.Offline;
         }
 
         string effectiveError = state.Error ?? localError ?? "";
@@ -445,66 +290,34 @@ public sealed class HeadphoneState : ObservableBase
 
     private void UpdateOffline(Snapshot state)
     {
-        bool working = state.Connection is "searching" or "connecting" or "closing";
+        bool working = state.Connection is ConnectionState.Searching or ConnectionState.Connecting or ConnectionState.Closing;
         HasHeadsets = state.Headsets.Length > 0;
-        ConnectButtonEnabled = !working && state.Connection is "offline" or "reconnecting";
+        ConnectButtonEnabled = !working && state.Connection is ConnectionState.Offline or ConnectionState.Reconnecting;
         ScanButtonEnabled = !working;
         OfflineHint = state.Headsets.Length == 0
             ? "Pair your WH-1000XM6 in Windows Bluetooth settings, then refresh."
-            : state.Connection == "reconnecting"
+            : state.Connection == ConnectionState.Reconnecting
                 ? "Waiting for WH-1000XM6 to reconnect automatically…"
                 : "Turn on your headphones and connect to adjust controls.";
         MainOfflineDescription = state.Headsets.Length == 0
             ? "Pair your WH-1000XM6 in Windows Bluetooth settings, then refresh."
             : "Turn on your headphones, then open a control connection.";
 
-        bool canConnectEach = state.Connection is "offline" or "reconnecting";
+        bool canConnectEach = state.Connection is ConnectionState.Offline or ConnectionState.Reconnecting;
         bool showAddress = state.Headsets.Length > 1;
-        SyncPairedHeadsets(state.Headsets, showAddress, canConnectEach);
-    }
-
-    private void SyncPairedHeadsets(HeadsetDto[] headsets, bool showAddress, bool canConnect)
-    {
-        for (int i = PairedHeadsets.Count - 1; i >= 0; i--)
-        {
-            if (!headsets.Any(h => h.Address == PairedHeadsets[i].Address))
-                PairedHeadsets.RemoveAt(i);
-        }
-
-        for (int i = 0; i < headsets.Length; i++)
-        {
-            var dto = headsets[i];
-            string desc = showAddress
-                ? dto.AddressText
-                : dto.Connected ? "Connected in Windows" : "Paired in Windows";
-
-            int existing = -1;
-            for (int j = 0; j < PairedHeadsets.Count; j++)
+        SyncCollection(
+            PairedHeadsets,
+            state.Headsets,
+            item => item.Address,
+            dto => dto.Address,
+            dto => new HeadsetItem { Address = dto.Address },
+            (item, dto) =>
             {
-                if (PairedHeadsets[j].Address == dto.Address)
-                {
-                    existing = j;
-                    break;
-                }
-            }
-
-            if (existing >= 0)
-            {
-                if (existing != i)
-                    PairedHeadsets.Move(existing, i);
-                PairedHeadsets[i].Description = desc;
-                PairedHeadsets[i].CanConnect = canConnect;
-            }
-            else
-            {
-                PairedHeadsets.Insert(i, new HeadsetItem
-                {
-                    Address = dto.Address,
-                    Description = desc,
-                    CanConnect = canConnect
-                });
-            }
-        }
+                item.Description = showAddress
+                    ? dto.AddressText
+                    : dto.Connected ? "Connected in Windows" : "Paired in Windows";
+                item.CanConnect = canConnectEach;
+            });
     }
 
     private void UpdateNoise(Snapshot state, bool connected, bool active)
@@ -534,16 +347,16 @@ public sealed class HeadphoneState : ObservableBase
         CanChangeNoise = active;
         NoiseModeIndex = noise.Mode switch
         {
-            "cancel" => 0,
-            "ambient" => 1,
-            "off" => 2,
+            NoiseMode.Cancel => 0,
+            NoiseMode.Ambient => 1,
+            NoiseMode.Off => 2,
             _ => -1
         };
-        IsAncSelected = noise.Mode == "cancel";
-        IsAmbientSelected = noise.Mode == "ambient";
-        IsOffSelected = noise.Mode == "off";
+        IsAncSelected = noise.Mode == NoiseMode.Cancel;
+        IsAmbientSelected = noise.Mode == NoiseMode.Ambient;
+        IsOffSelected = noise.Mode == NoiseMode.Off;
 
-        bool ambient = noise.Mode == "ambient";
+        bool ambient = noise.Mode == NoiseMode.Ambient;
         IsAmbientMode = ambient;
 
         bool manualLevel = ambient && !noise.AutoEnabled;
@@ -641,10 +454,8 @@ public sealed class HeadphoneState : ObservableBase
         }
 
         bool anyEffect = false;
-        int sens = 0;
-        int delay = 0;
         bool speakOn = state.TryGetSetting("speak", out int speakVal, out _) && speakVal == 0;
-        if (speakOn && state.TryGetSetting("speak_details", out sens, out delay))
+        if (speakOn && state.TryGetSetting("speak_details", out int sens, out int delay))
         {
             anyEffect = true;
             HasSpeakDetails = true;
@@ -709,7 +520,6 @@ public sealed class HeadphoneState : ObservableBase
     {
         if (!connected || state.Multipoint is not { } mp)
         {
-            HasMultipoint = false;
             MultipointSummary = "";
             MultipointDevices.Clear();
             ShowMultipointUnavailable = connected;
@@ -719,7 +529,6 @@ public sealed class HeadphoneState : ObservableBase
         }
         else
         {
-            HasMultipoint = true;
             MultipointSummary = $"{mp.ConnectedCount} connected · {mp.Devices.Length} paired";
             if (mp.Devices.Length == 0)
             {
@@ -781,65 +590,83 @@ public sealed class HeadphoneState : ObservableBase
 
     private void SyncMultipointDevices(MultipointDto mp, bool active)
     {
-        for (int i = MultipointDevices.Count - 1; i >= 0; i--)
+        SyncCollection(
+            MultipointDevices,
+            mp.Devices,
+            item => item.Address,
+            dto => dto.Address,
+            dto => new MultipointDeviceItem { Address = dto.Address },
+            (item, device) =>
+            {
+                string status = device.Playing
+                    ? "Audio source"
+                    : device.Slot != 0 ? "Connected" : "Paired";
+                bool isDisconnected = device.Slot == 0;
+
+                item.Name = device.Name;
+                item.Description = device.IsLocal ? $"{status} · This PC" : status;
+                item.Glyph = device.MajorClass switch
+                {
+                    1 => "\uE7F8",
+                    2 => "\uE8EA",
+                    4 => "\uE7F5",
+                    _ => "\uE702"
+                };
+                item.ShowSwitchAudio = mp.SourceSwitch && !isDisconnected && !device.Playing;
+                item.CanSwitchAudio = active;
+                item.ShowLinkAction = !device.IsLocal;
+                item.LinkActionLabel = isDisconnected ? "Connect" : "Disconnect";
+                item.CanLinkAction = active && (!isDisconnected || mp.ConnectedCount < 2);
+                item.LinkOperation = isDisconnected ? "connect" : "disconnect";
+            });
+    }
+
+    private static void SyncCollection<TItem, TDto, TKey>(
+        ObservableCollection<TItem> target,
+        TDto[] source,
+        Func<TItem, TKey> itemKey,
+        Func<TDto, TKey> dtoKey,
+        Func<TDto, TItem> createItem,
+        Action<TItem, TDto> updateItem)
+        where TKey : notnull
+    {
+        var comparer = EqualityComparer<TKey>.Default;
+
+        for (int i = target.Count - 1; i >= 0; i--)
         {
-            if (!mp.Devices.Any(d => d.Address == MultipointDevices[i].Address))
-                MultipointDevices.RemoveAt(i);
+            TKey key = itemKey(target[i]);
+            if (!Array.Exists(source, dto => comparer.Equals(dtoKey(dto), key)))
+                target.RemoveAt(i);
         }
 
-        for (int i = 0; i < mp.Devices.Length; i++)
+        for (int i = 0; i < source.Length; i++)
         {
-            var device = mp.Devices[i];
-            string status = device.Playing
-                ? "Audio source"
-                : device.Slot != 0 ? "Connected" : "Paired";
-            string description = device.IsLocal ? $"{status} · This PC" : status;
-            string glyph = device.MajorClass switch
-            {
-                1 => "\uE7F8",
-                2 => "\uE8EA",
-                4 => "\uE7F5",
-                _ => "\uE702"
-            };
-            bool isDisconnected = device.Slot == 0;
-            bool showSwitch = mp.SourceSwitch && !isDisconnected && !device.Playing;
-            bool showLink = !device.IsLocal;
-            string linkLabel = isDisconnected ? "Connect" : "Disconnect";
-            bool canLink = active && (!isDisconnected || mp.ConnectedCount < 2);
-            string linkOp = isDisconnected ? "connect" : "disconnect";
-
+            TDto dto = source[i];
+            TKey key = dtoKey(dto);
             int existing = -1;
-            for (int j = 0; j < MultipointDevices.Count; j++)
+            for (int j = 0; j < target.Count; j++)
             {
-                if (MultipointDevices[j].Address == device.Address)
+                if (comparer.Equals(itemKey(target[j]), key))
                 {
                     existing = j;
                     break;
                 }
             }
 
-            MultipointDeviceItem item;
+            TItem item;
             if (existing >= 0)
             {
                 if (existing != i)
-                    MultipointDevices.Move(existing, i);
-                item = MultipointDevices[i];
+                    target.Move(existing, i);
+                item = target[i];
             }
             else
             {
-                item = new MultipointDeviceItem { Address = device.Address };
-                MultipointDevices.Insert(i, item);
+                item = createItem(dto);
+                target.Insert(i, item);
             }
 
-            item.Name = device.Name;
-            item.Description = description;
-            item.Glyph = glyph;
-            item.ShowSwitchAudio = showSwitch;
-            item.CanSwitchAudio = active;
-            item.ShowLinkAction = showLink;
-            item.LinkActionLabel = linkLabel;
-            item.CanLinkAction = canLink;
-            item.LinkOperation = linkOp;
+            updateItem(item, dto);
         }
     }
 
@@ -881,21 +708,30 @@ public sealed class HeadphoneState : ObservableBase
 
     // --- Typed core commands with centralized error handling ---
 
-    private bool SendCommand(object command)
+    private void SendCommand(object command) => _ = SendCommandAsync(command);
+
+    private async Task SendCommandAsync(object command)
     {
-        localError = null;
+        if (disposed)
+            return;
+
         try
         {
-            invokeCore(command);
-            Refresh();
-            return true;
+            await invokeCore(command);
+            localError = null;
         }
         catch (InvalidOperationException error)
         {
             localError = error.Message;
-            Refresh();
-            return false;
         }
+        catch (Exception error)
+        {
+            localError = error.Message;
+            onUnexpectedError?.Invoke(error);
+        }
+
+        if (!disposed)
+            Refresh();
     }
 
     internal void Scan() => SendCommand(new { action = "scan" });
@@ -915,7 +751,7 @@ public sealed class HeadphoneState : ObservableBase
             Connect();
     }
 
-    internal void SetNoiseMode(string mode)
+    internal void SetNoiseMode(NoiseMode mode)
     {
         if (!HasNoise || snapshot.Noise?.Mode == mode)
             return;
@@ -1044,21 +880,30 @@ public sealed class HeadphoneState : ObservableBase
     internal void RefreshDevices() => SendCommand(new { action = "refresh_devices" });
     internal void PowerOff() => SendCommand(new { action = "power_off" });
 
-    internal bool TryUpdatePreferences(PreferencesDto next, out string? error)
+    internal async Task<string?> UpdatePreferencesAsync(Func<PreferencesDto, PreferencesDto> update)
     {
+        var previous = preferenceGate;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        preferenceGate = gate.Task;
         try
         {
-            invokeCore(new { action = "update_preferences", preferences = next });
+            await previous;
+            if (disposed)
+                return null;
+
+            await invokeCore(new { action = "update_preferences", preferences = update(fetchSnapshot().Preferences) });
             localError = null;
-            Refresh();
-            error = null;
-            return true;
+            return null;
         }
         catch (InvalidOperationException ex)
         {
-            error = ex.Message;
-            Refresh();
-            return false;
+            return ex.Message;
+        }
+        finally
+        {
+            if (!disposed)
+                Refresh();
+            gate.TrySetResult();
         }
     }
 

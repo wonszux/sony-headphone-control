@@ -16,7 +16,7 @@
   </p>
 </div>
 
-Built with a single-process hybrid architecture: a **Rust native core (`xm6_core.dll`)** owning Bluetooth Classic RFCOMM, Sony MDR V2 protocol state, reconnection, tray icon rendering, and Win32 shell geometry, paired with a **C# / .NET 10 / WinUI 3** frontend styled with Fluent Design, Mica, and Acrylic.
+The **Rust native core (`xm6_core.dll`)** keeps Bluetooth, Sony MDR V2 state, reconnection, and the tray icon running in a lightweight tray process. The **C# / .NET 10 / WinUI 3** interface opens on demand in a separate process and exits after 2 seconds with all its windows hidden.
 
 ## Screenshots
 
@@ -59,27 +59,16 @@ Grab the latest per-user installer (`*-setup.exe`) or portable archive (`*.zip`)
   - **Sound:** 10-band Equalizer (31 Hz–16 kHz, ±6 dB) with preset switching and custom curve editing, plus listening effects (Speak-to-Chat detection/resume, Spatial/Cinema upmix, Background music & room size).
   - **Devices:** Multipoint device list (switch audio source, connect/disconnect devices, refresh) and headphone settings (Multipoint toggle, touch sensor, call sidetone, pause on removal, head gestures, automatic power off, noise button cycle, voice guidance volume, codec readout, power off).
   - **Settings:** Close/minimize to tray, Start with Windows (`--background`), Light/Dark/System theme, customizable global keyboard shortcuts, and configurable low-battery / full-charge Windows Action Center notifications.
-- **Automatic reconnection** with bounded exponential backoff and power-resume recovery (`PBT_APMRESUMEAUTOMATIC`).
-- **Single-instance behavior**, zero background daemons, no IPC, no account or cloud connection required.
+- **Automatic reconnection** with bounded exponential backoff, Bluetooth radio/ACL event notifications (`WM_DEVICECHANGE`), and power-resume recovery (`PBT_APMRESUMEAUTOMATIC`).
+- **Single-instance behavior** with an on-demand interface tied to a Windows Job Object (`KILL_ON_JOB_CLOSE`) for guaranteed cleanup. Works fully locally with no account required.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Process["Single Windows Process"]
-        direction LR
-
-        subgraph UI["C# / .NET 10 / WinUI 3"]
-            direction TB
-            Program["Program.cs<br/>Headless Win32 tray loop"]
-            State["HeadphoneState<br/>x:Bind view model"]
-            Flyout["FlyoutWindow / TrayMenuWindow<br/>Rounded Desktop Acrylic"]
-            Main["MainWindow<br/>Mica + Settings pages"]
-            Program --> State
-            State --> Flyout
-            State --> Main
-        end
-
+    subgraph Process["Persistent tray process"]
+        direction TB
+        Host["TrayHost.cs + ChildProcessJob.cs<br/>Win32 loop & Job Object"]
         subgraph Core["Rust Core (xm6_core.dll)"]
             direction TB
             Session["session.rs<br/>RFCOMM worker, reconnect"]
@@ -92,16 +81,26 @@ flowchart LR
             Session --> Prefs
         end
 
-        UI <-->|"5-fn C ABI (P/Invoke)<br/>xm6_start · xm6_set_wake<br/>xm6_invoke · xm6_free · xm6_stop"| Core
+        Host <-->|"C ABI (P/Invoke)"| Core
     end
 
+    subgraph UI["On-demand C# / .NET 10 / WinUI 3 process"]
+        direction TB
+        State["HeadphoneState<br/>x:Bind view model"]
+        Flyout["FlyoutWindow / TrayMenuWindow<br/>Rounded Desktop Acrylic"]
+        Main["MainWindow<br/>Mica + Settings pages"]
+        State --> Flyout
+        State --> Main
+    end
+
+    Host <-->|"Private pipes inherited at launch"| State
     Headset(["Sony WH-1000XM6<br/>Bluetooth Classic"])
     Bluetooth <-->|"MDR V2 over RFCOMM"| Headset
 ```
 
 - **Rust (`src/`)** is the single source of truth for headphone state, preferences (`%LOCALAPPDATA%\Headphone Control\settings.json`), and native Action Center battery notifications (`Shell_NotifyIconW`).
-- **Deferred WinUI initialization** — launching with `--background` runs a pure Win32 tray message loop with zero WinUI/XAML/GPU DLLs loaded until the user opens a window.
-- **Zero UI polling timers** — the RFCOMM worker pushes events over an internal queue and wakes the host dispatcher; background updates do not touch UI state while all windows are hidden.
+- **On-demand WinUI** — `--background` starts the tray without opening a window (~11–22 MB working set). An open request launches the frontend inside a `KILL_ON_JOB_CLOSE` Windows Job Object or reuses it during the 2-second grace period. When the frontend retires, WinUI/XAML memory is reclaimed while the tray icon, Bluetooth connection, hotkeys, and notifications remain active.
+- **Event-driven state** — the RFCOMM worker wakes the tray thread. The tray forwards raw JSON snapshots and actions to the frontend over redirected standard streams with zero polling timers.
 
 ## Build & Run
 
@@ -130,6 +129,9 @@ flowchart LR
 # Rust core unit tests (framing, protocol, preferences, placement, tray icon, bridge, queue)
 cargo test --locked
 
+# C# regression tests (IPC pipes, JSON contract, view-model state, Job Object lifecycle)
+dotnet test tests/HeadphoneControl.Tests/HeadphoneControl.Tests.csproj
+
 # End-to-end tray startup, single-instance handoff, and clean shutdown test (requires Release build)
 cargo test --locked --test windows_tray -- --ignored --nocapture
 
@@ -149,7 +151,7 @@ The app ships unpackaged (`WindowsPackageType=None`) with **self-contained .NET 
 
 - **Nullpoint** — MDR V2 firmware 3.1.5 wire reference and test cases.
 - **mos9527/SonyHeadphonesClient** & **Plutoberth/SonyHeadphonesClient** — MDR V2 structures and XM6 capability matrix.
-- **Sonago** (MIT) — single-process Rust DLL + WinUI 3 bridge, taskbar placement, rounded Acrylic compositor (`CompactBackdrop`), and tray context menu architecture.
+- **Sonago** (MIT) — native Rust DLL + WinUI 3 bridge, taskbar placement, rounded Acrylic compositor (`CompactBackdrop`), and tray context menu architecture.
 - **WinUIEx** (MIT) & **Windows Community Toolkit** (MIT) — WinUI 3 backdrop hosting, `SettingsCard`, `SettingsExpander`, and `Segmented` controls.
 
 Licensed under Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). This project is independent of Sony.

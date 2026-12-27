@@ -127,9 +127,9 @@
                                   SelectedIndex="{x:Bind State.AutoSensitivityIndex, Mode=OneWay}"
                                   SelectionChanged="OnSensitivityChanged"
                                   AutomationProperties.Name="Ambient sensitivity">
-                            <ComboBoxItem Content="Standard" Tag="0" />
-                            <ComboBoxItem Content="High" Tag="1" />
-                            <ComboBoxItem Content="Low" Tag="2" />
+                            <ComboBoxItem Content="Standard" />
+                            <ComboBoxItem Content="High" />
+                            <ComboBoxItem Content="Low" />
                         </ComboBox>
                     </controls:SettingsCard>
                 </StackPanel>
