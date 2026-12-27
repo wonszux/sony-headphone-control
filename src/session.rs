@@ -13,7 +13,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    bluetooth::{self, Headset, Rfcomm},
+    bluetooth::{self, Headset, LinkChange, Rfcomm},
     frame::{self, ACK, Decoder, Frame, TABLE_1, TABLE_2},
     protocol::{
         self, EQ, EQ_CAPABILITY, Equalizer, FIRMWARE, FUNCTIONS, FUNCTIONS_T2, GeneralSetting,
@@ -30,7 +30,9 @@ pub(crate) enum Command {
     Scan,
     Connect(Headset),
     Close,
-    Resume,
+    Resume(Instant),
+    RadioAvailable(Instant),
+    LinkChanged(LinkChange),
     #[cfg(test)]
     DropLink,
     Change(Change),
@@ -71,7 +73,7 @@ pub(crate) enum Event {
     Synced,
     Finished(Option<String>),
     Closed(Option<String>),
-    Retrying(String),
+    Retrying(Option<String>),
     Error(String),
 }
 
@@ -134,19 +136,43 @@ fn retry_delay(failures: usize) -> Duration {
     Duration::from_secs(DELAYS[failures.min(DELAYS.len() - 1)])
 }
 
+#[derive(Clone, Copy)]
+struct Retry {
+    headset: Headset,
+    deadline: Instant,
+    accept_events_since: Instant,
+}
+
+impl Retry {
+    fn wake(&mut self, command: Command) {
+        let observed = match command {
+            Command::LinkChanged(change)
+                if change.connected && change.address == self.headset.address =>
+            {
+                change.observed
+            }
+            Command::Resume(observed) | Command::RadioAvailable(observed) => observed,
+            _ => return,
+        };
+        if observed >= self.accept_events_since {
+            self.deadline = self.deadline.min(observed);
+        }
+    }
+}
+
 fn supervise(commands: Receiver<Command>, cancelled: Arc<AtomicBool>, emit: impl Fn(Event)) {
-    let mut pending: Option<(Headset, Instant)> = None;
+    let mut pending: Option<Retry> = None;
     let mut failures = 0usize;
     loop {
         if cancelled.load(Ordering::Acquire) {
             return;
         }
         let command = match pending {
-            Some((headset, deadline)) => {
-                match commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(Command::Resume) | Err(RecvTimeoutError::Timeout) => {
-                        Command::Connect(headset)
-                    }
+            Some(retry) => {
+                match commands
+                    .recv_timeout(retry.deadline.saturating_duration_since(Instant::now()))
+                {
+                    Err(RecvTimeoutError::Timeout) => Command::Connect(retry.headset),
                     Ok(command) => command,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -161,7 +187,11 @@ fn supervise(commands: Receiver<Command>, cancelled: Arc<AtomicBool>, emit: impl
         }
         match command {
             Command::Scan => scan(&emit),
-            Command::Resume => {}
+            Command::Resume(_) | Command::RadioAvailable(_) | Command::LinkChanged(_) => {
+                if let Some(retry) = &mut pending {
+                    retry.wake(command);
+                }
+            }
             #[cfg(test)]
             Command::DropLink => {}
             Command::Close => {
@@ -176,14 +206,17 @@ fn supervise(commands: Receiver<Command>, cancelled: Arc<AtomicBool>, emit: impl
             Command::Connect(headset) => {
                 let retry = pending
                     .take()
-                    .is_some_and(|(previous, _)| previous.address == headset.address);
+                    .is_some_and(|previous| previous.headset.address == headset.address);
                 if !retry {
                     failures = 0;
                 }
                 emit(Event::Connecting { retry });
+                let mut established_at = None;
                 let result = Session::open(headset, Arc::clone(&cancelled)).and_then(|mut link| {
                     failures = 0;
-                    link.run(&commands, &emit)
+                    let ready_at = Instant::now();
+                    established_at = Some(ready_at);
+                    link.run(headset, ready_at, &commands, &emit)
                 });
                 match result {
                     Ok(()) => {
@@ -197,9 +230,20 @@ fn supervise(commands: Receiver<Command>, cancelled: Arc<AtomicBool>, emit: impl
                         if cancelled.load(Ordering::Acquire) {
                             return;
                         }
-                        pending = Some((headset, Instant::now() + retry_delay(failures)));
+                        let now = Instant::now();
+                        pending = Some(Retry {
+                            headset,
+                            deadline: now + retry_delay(failures),
+                            // An attempt can itself establish an ACL. Only a later event
+                            // can supersede its backoff. Preserve events queued as a live
+                            // session was ending so a quick power cycle is not missed.
+                            accept_events_since: established_at.unwrap_or(now),
+                        });
                         failures = failures.saturating_add(1);
-                        emit(Event::Retrying(error.message()));
+                        let expected = error.is_link_loss()
+                            || matches!(error, Error::NoReply)
+                                && (retry || established_at.is_some());
+                        emit(Event::Retrying((!expected).then(|| error.message())));
                     }
                 }
             }
@@ -222,20 +266,25 @@ struct Session {
 #[derive(Debug)]
 enum Error {
     Io(io::Error),
+    LinkLost,
     NoReply,
     Rejected(&'static str),
     Cancelled,
 }
 
 impl Error {
+    fn is_link_loss(&self) -> bool {
+        matches!(self, Self::LinkLost)
+            || matches!(self, Self::Io(error) if bluetooth::link_unavailable(error))
+    }
+
     fn message(self) -> String {
         match self {
             Self::Io(error) => match error.raw_os_error() {
                 Some(10048 | 10056) => "The Sony control channel is busy. Close Sony Sound Connect or another controller, then retry.".into(),
-                Some(10053 | 10054) => "The Sony control connection dropped.".into(),
-                _ if error.kind() == io::ErrorKind::TimedOut => "Bluetooth didn’t connect. Check that the headphones are on and connected in Windows.".into(),
                 _ => format!("Windows Bluetooth connection failed. {error}"),
             },
+            Self::LinkLost => "The Sony control connection closed.".into(),
             Self::NoReply => "The headphones didn’t answer. Try again if another device is using the Sony control channel.".into(),
             Self::Rejected(message) => message.into(),
             Self::Cancelled => "Connection cancelled.".into(),
@@ -259,22 +308,6 @@ impl Session {
     }
 
     fn open(headset: Headset, cancelled: Arc<AtomicBool>) -> Result<Self, Error> {
-        match Self::open_once(headset, Arc::clone(&cancelled)) {
-            Err(Error::NoReply) => {
-                // A fresh RFCOMM socket can negotiate after the headset releases a previous controller.
-                for _ in 0..9 {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Err(Error::Cancelled);
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Self::open_once(headset, cancelled)
-            }
-            result => result,
-        }
-    }
-
-    fn open_once(headset: Headset, cancelled: Arc<AtomicBool>) -> Result<Self, Error> {
         if cancelled.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -411,7 +444,13 @@ impl Session {
         Ok(())
     }
 
-    fn run(&mut self, commands: &Receiver<Command>, emit: &impl Fn(Event)) -> Result<(), Error> {
+    fn run(
+        &mut self,
+        headset: Headset,
+        ready_at: Instant,
+        commands: &Receiver<Command>,
+        emit: &impl Fn(Event),
+    ) -> Result<(), Error> {
         emit(Event::Ready);
         let mut snapshot: Option<Arc<State>> = None;
         let mut send_state = |state: &State| {
@@ -432,25 +471,32 @@ impl Session {
             }
             match commands.try_recv() {
                 Ok(Command::Close) | Err(TryRecvError::Disconnected) => return Ok(()),
+                Ok(Command::Connect(requested)) if requested.address == headset.address => {}
                 Ok(Command::Connect(_)) => {
                     emit(Event::Error(
                         "Disconnect the current headset before connecting another.".into(),
                     ));
                 }
                 Ok(Command::Scan) => scan(emit),
-                Ok(Command::Resume) => {
+                Ok(Command::Resume(_)) => {
                     check_link = Instant::now();
                     missed_polls = 0;
                     reads = self.initial_reads();
                 }
+                Ok(Command::LinkChanged(change))
+                    if change.address == headset.address
+                        && !change.connected
+                        && change.observed >= ready_at =>
+                {
+                    return Err(Error::LinkLost);
+                }
+                Ok(Command::LinkChanged(_) | Command::RadioAvailable(_)) => {}
                 #[cfg(test)]
                 Ok(Command::DropLink) => return Err(Error::NoReply),
                 Ok(Command::Change(Change::PowerOff)) if self.state.power_off => {
                     match self.write(TABLE_1, &[0x24, 3, 1]) {
-                        Ok(()) => return Ok(()),
-                        Err(Error::Io(error)) if error.kind() == io::ErrorKind::ConnectionReset => {
-                            return Ok(());
-                        }
+                        Ok(()) => return Err(Error::LinkLost),
+                        Err(error) if error.is_link_loss() => return Err(error),
                         Err(error) => {
                             emit(Event::Finished(Some(error.message())));
                         }
@@ -824,6 +870,51 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_wakes_only_for_fresh_matching_link_or_system_events() {
+        let now = Instant::now();
+        let deadline = now + retry_delay(usize::MAX);
+        let mut retry = Retry {
+            headset: Headset {
+                address: 1,
+                connected: false,
+            },
+            deadline,
+            accept_events_since: now,
+        };
+        let link = |address, connected, observed| {
+            Command::LinkChanged(LinkChange {
+                address,
+                connected,
+                observed,
+            })
+        };
+        retry.wake(link(2, true, now));
+        retry.wake(link(1, false, now));
+        retry.wake(link(1, true, now - Duration::from_secs(1)));
+        assert_eq!(retry.deadline, deadline);
+
+        retry.wake(link(1, true, now));
+        retry.wake(Command::Resume(now + Duration::from_millis(1)));
+        assert_eq!(retry.deadline, now);
+
+        retry.deadline = deadline;
+        retry.wake(Command::RadioAvailable(now));
+        assert_eq!(retry.deadline, now);
+    }
+
+    #[test]
+    fn expected_transport_disconnects_are_quiet() {
+        use windows_sys::Win32::Networking::WinSock::{WSAEACCES, WSAECONNRESET, WSAEDISCON};
+
+        assert!(Error::LinkLost.is_link_loss());
+        assert!(Error::from(io::Error::from(io::ErrorKind::UnexpectedEof)).is_link_loss());
+        for code in [WSAECONNRESET, WSAEDISCON] {
+            assert!(Error::from(io::Error::from_raw_os_error(code)).is_link_loss());
+        }
+        assert!(!Error::from(io::Error::from_raw_os_error(WSAEACCES)).is_link_loss());
+    }
+
+    #[test]
     fn worker_stops_promptly_and_joins() {
         let (tx, _events) = mpsc::channel();
         let mut worker = start(move |event| {
@@ -857,12 +948,21 @@ mod tests {
         .unwrap();
         worker.try_send(Command::Connect(headset)).unwrap();
         until(&events, |event| matches!(event, Event::Synced));
-        worker.try_send(Command::Scan).unwrap();
-        until(&events, |event| matches!(event, Event::Scanned(_)));
         worker.try_send(Command::Connect(headset)).unwrap();
+        worker.try_send(Command::Scan).unwrap();
+        until(&events, |event| {
+            assert!(!matches!(event, Event::Error(_) | Event::Connecting { .. }));
+            matches!(event, Event::Scanned(_))
+        });
+        worker
+            .try_send(Command::Connect(Headset {
+                address: headset.address ^ 1,
+                ..headset
+            }))
+            .unwrap();
         until(&events, |event| matches!(event, Event::Error(_)));
         worker.try_send(Command::DropLink).unwrap();
-        until(&events, |event| matches!(event, Event::Retrying(_)));
+        until(&events, |event| matches!(event, Event::Retrying(None)));
         until(&events, |event| {
             matches!(event, Event::Connecting { retry: true })
         });
@@ -871,8 +971,26 @@ mod tests {
             |event| matches!(event, Event::State(state) if state.battery.is_some() && state.noise.is_some()),
         );
         until(&events, |event| matches!(event, Event::Synced));
+        worker.try_send(Command::DropLink).unwrap();
+        until(&events, |event| matches!(event, Event::Retrying(None)));
         worker.try_send(Command::Close).unwrap();
         until(&events, |event| matches!(event, Event::Closed(None)));
+        worker
+            .try_send(Command::LinkChanged(LinkChange {
+                address: headset.address,
+                connected: true,
+                observed: Instant::now(),
+            }))
+            .unwrap();
+        worker.try_send(Command::Resume(Instant::now())).unwrap();
+        worker.try_send(Command::Scan).unwrap();
+        assert!(
+            matches!(
+                events.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Event::Scanned(_)
+            ),
+            "system notifications must not reconnect an intentionally closed session"
+        );
         worker.stop();
         eprintln!(
             "Active scan, duplicate connect, and automatic reconnection verified on the live headset."

@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    time::Instant,
 };
 
 use serde::Serialize;
@@ -18,7 +19,7 @@ use windows_sys::Win32::Foundation::RECT;
 
 use crate::{
     Result,
-    bluetooth::Headset,
+    bluetooth::{Headset, RadioEvent},
     preferences::{BatteryAlert, BatteryAlerts, Preferences},
     protocol::{GeneralSetting, NoiseChange, Setting, State, SwitchSetting},
     session::{self, Change, Command, Event, Worker},
@@ -320,6 +321,9 @@ impl App {
                 false
             }
             TrayEvent::OpenMain => {
+                if actions.last() == Some(&"toggle") {
+                    actions.pop();
+                }
                 actions.push("open_main");
                 false
             }
@@ -328,7 +332,25 @@ impl App {
                 true
             }
             TrayEvent::Resume => {
-                self.resume();
+                self.tray.refresh_radios();
+                self.notify_worker(Command::Resume(Instant::now()));
+                false
+            }
+            TrayEvent::Bluetooth(RadioEvent::Link(change)) => {
+                if self.current == Some(change.address) {
+                    self.notify_worker(Command::LinkChanged(change));
+                }
+                self.headsets
+                    .iter_mut()
+                    .find(|headset| headset.address == change.address)
+                    .is_some_and(|headset| {
+                        std::mem::replace(&mut headset.connected, change.connected)
+                            != change.connected
+                    })
+            }
+            TrayEvent::Bluetooth(RadioEvent::Available) => {
+                self.tray.refresh_radios();
+                self.notify_worker(Command::RadioAvailable(Instant::now()));
                 false
             }
             TrayEvent::Restore => {
@@ -428,7 +450,7 @@ impl App {
             Event::Closed(error) => self.reset(Connection::Offline, error),
             Event::Retrying(error) => {
                 if self.connection != Connection::Closing {
-                    self.reset(Connection::Reconnecting, Some(error));
+                    self.reset(Connection::Reconnecting, error);
                 }
             }
             Event::Error(error) => {
@@ -526,17 +548,15 @@ impl App {
 
     fn disconnect(&mut self) {
         if self.send(Command::Close) {
+            self.auto_connect = false;
             self.pending_changes.clear();
             self.connection = Connection::Closing;
         }
     }
 
-    fn resume(&mut self) {
-        if matches!(
-            self.connection,
-            Connection::Connected | Connection::Reconnecting
-        ) {
-            let _ = self.send(Command::Resume);
+    fn notify_worker(&self, command: Command) {
+        if let Some(worker) = &self.worker {
+            let _ = worker.try_send(command);
         }
     }
 

@@ -13,7 +13,11 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
+        UI::WindowsAndMessaging::{
+            FindWindowExW, FindWindowW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            PostMessageW, SW_MINIMIZE, ShowWindowAsync, WM_APP, WM_CLOSE, WM_LBUTTONDBLCLK,
+            WM_LBUTTONDOWN, WM_LBUTTONUP,
+        },
     },
     core::w,
 };
@@ -55,6 +59,29 @@ fn find_tray_window(pid: u32) -> Option<HWND> {
     let mut owner_pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
     (owner_pid == pid).then_some(hwnd)
+}
+
+fn visible_window(pid: u32, title: *const u16) -> Option<HWND> {
+    let mut hwnd = std::ptr::null_mut();
+    loop {
+        hwnd = unsafe { FindWindowExW(std::ptr::null_mut(), hwnd, std::ptr::null(), title) };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut owner_pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut owner_pid) };
+        if owner_pid == pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+            return Some(hwnd);
+        }
+    }
+}
+
+fn post_tray_click(hwnd: HWND, message: u32) {
+    // NOTIFYICON_VERSION_4 uses the high word for the icon identifier.
+    assert_ne!(
+        unsafe { PostMessageW(hwnd, WM_APP + 1, 0, (1 << 16 | message) as isize) },
+        0
+    );
 }
 
 #[test]
@@ -103,6 +130,41 @@ fn background_startup_single_instance_and_clean_shutdown() {
 
     let hwnd = wait_for(Duration::from_secs(6), || find_tray_window(primary.0.id()))
         .expect("primary instance did not create its tray notification window");
+    let pid = primary.0.id();
+    let main_title = w!("Headphone Control");
+    let flyout_title = w!("Headphone quick controls");
+    assert!(visible_window(pid, main_title).is_none());
+    assert!(visible_window(pid, flyout_title).is_none());
+
+    post_tray_click(hwnd, WM_LBUTTONDOWN);
+    post_tray_click(hwnd, WM_LBUTTONUP);
+    wait_for(Duration::from_secs(5), || visible_window(pid, flyout_title))
+        .expect("the single-click notification did not open Quick Settings");
+    assert!(visible_window(pid, main_title).is_none());
+
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+        post_tray_click(hwnd, message);
+    }
+    let main = wait_for(Duration::from_secs(5), || {
+        visible_window(pid, main_title).filter(|_| visible_window(pid, flyout_title).is_none())
+    })
+    .expect(
+        "the double-click notification did not open the main window and dismiss Quick Settings",
+    );
+
+    assert_ne!(unsafe { ShowWindowAsync(main, SW_MINIMIZE) }, 0);
+    wait_for(Duration::from_secs(5), || {
+        (unsafe { IsIconic(main) } != 0).then_some(())
+    })
+    .expect("the main window did not minimize");
+    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+        post_tray_click(hwnd, message);
+    }
+    wait_for(Duration::from_secs(5), || {
+        (unsafe { IsIconic(main) } == 0 && visible_window(pid, flyout_title).is_none())
+            .then_some(())
+    })
+    .expect("the double-click notification did not restore the main window");
 
     // A duplicate launch must signal the primary instance and exit cleanly on its own.
     let mut duplicate = AppProcess(

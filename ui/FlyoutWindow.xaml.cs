@@ -81,7 +81,9 @@ public sealed partial class FlyoutWindow : Window
     internal void HideImmediately()
     {
         if (shown)
-            Hide();
+            Hide(animate: false);
+        else if (AppWindow.IsVisible)
+            FinishSlide();
     }
 
     internal void DismissPassivePanel()
@@ -192,7 +194,9 @@ public sealed partial class FlyoutWindow : Window
         });
     }
 
-    private void Hide()
+    private void Hide() => Hide(animate: true);
+
+    private void Hide(bool animate)
     {
         if (!shown)
             return;
@@ -202,7 +206,10 @@ public sealed partial class FlyoutWindow : Window
         StopWatchingOutsideClicks();
         dismissTimer.Stop();
         State.CancelPendingAmbient();
-        SlideOut();
+        if (animate)
+            SlideOut();
+        else
+            FinishSlide();
     }
 
     private void OnHiddenComplete()

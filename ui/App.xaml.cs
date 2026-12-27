@@ -171,15 +171,9 @@ public sealed partial class App : Application
             case "toggle":
             case "toggle_activate":
                 trayMenuWindow?.Dismiss();
-                if (flyoutWindow is { IsShown: true })
-                {
-                    flyoutWindow.HideImmediately();
-                }
-                else
-                {
+                if (flyoutWindow is not { IsShown: true })
                     State.Refresh();
-                    EnsureFlyout().ToggleFromTray(activate: action == "toggle_activate");
-                }
+                EnsureFlyout().ToggleFromTray(activate: action == "toggle_activate");
                 return false;
             case "outside_click":
                 flyoutWindow?.DismissPassivePanel();

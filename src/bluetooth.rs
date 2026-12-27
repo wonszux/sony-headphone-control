@@ -18,6 +18,10 @@ use windows_sys::{
     core::GUID,
 };
 
+mod notifications;
+
+pub(crate) use notifications::{LinkChange, RadioEvent, RadioNotifications};
+
 const SONY_CONTROL: GUID = GUID::from_u128(0x956c7b26_d49a_4ba8_b03f_b17d393cb6e2);
 const _: () = assert!(size_of::<SOCKADDR_BTH>() == 30);
 
@@ -140,6 +144,33 @@ fn interrupted() -> io::Error {
     io::ErrorKind::Interrupted.into()
 }
 
+pub(crate) fn link_unavailable(error: &io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(code) => matches!(
+            code,
+            WSAENETDOWN
+                | WSAENETUNREACH
+                | WSAENETRESET
+                | WSAECONNABORTED
+                | WSAECONNRESET
+                | WSAENOTCONN
+                | WSAESHUTDOWN
+                | WSAETIMEDOUT
+                | WSAEHOSTDOWN
+                | WSAEHOSTUNREACH
+                | WSAEDISCON
+                | WSAEADDRNOTAVAIL
+                | WSAEINVAL
+        ),
+        None => matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::ConnectionAborted
+        ),
+    }
+}
+
 impl Rfcomm {
     pub(crate) fn open(headset: Headset, cancelled: &AtomicBool) -> io::Result<Self> {
         if cancelled.load(Ordering::Acquire) {
@@ -251,7 +282,7 @@ impl Rfcomm {
             return Ok(0);
         }
         match checked(unsafe { recv(self.socket, buffer.as_mut_ptr(), buffer.len() as i32, 0) }) {
-            Ok(0) => Err(io::ErrorKind::ConnectionReset.into()),
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(size) => Ok(size as usize),
             Err(error) if error.raw_os_error() == Some(WSAEWOULDBLOCK) => Ok(0),
             Err(error) => Err(error),

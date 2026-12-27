@@ -8,7 +8,12 @@ pub(crate) use desktop::{
     InstanceGuard, PlacementTarget, anchor, placement, replace_file, set_startup, single_instance,
 };
 
-use std::{cell::Cell, io, mem::size_of, ptr};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    mem::size_of,
+    ptr,
+};
 
 use windows_sys::{
     Win32::{
@@ -39,6 +44,7 @@ use windows_sys::{
 
 use crate::{
     Result,
+    bluetooth::{RadioEvent, RadioNotifications},
     protocol::{Battery, NoiseMode},
 };
 
@@ -59,6 +65,7 @@ pub(crate) enum TrayEvent {
     OpenMain,
     Noise(NoiseMode),
     Resume,
+    Bluetooth(RadioEvent),
     Restore,
     ThemeChanged,
     LayoutChanged,
@@ -67,6 +74,48 @@ pub(crate) enum TrayEvent {
 
 thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static TRAY_CLICK: Cell<TrayClick> = const { Cell::new(TrayClick::new()) };
+    static RADIOS: RefCell<Option<RadioNotifications>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct TrayClick {
+    suppress_release: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClickAction {
+    Toggle { activate: bool },
+    OpenMain,
+    ContextMenu,
+}
+
+impl TrayClick {
+    const fn new() -> Self {
+        Self {
+            suppress_release: false,
+        }
+    }
+
+    fn on_message(&mut self, notification: u32) -> Option<ClickAction> {
+        match notification {
+            WM_LBUTTONDOWN => {
+                self.suppress_release = false;
+                None
+            }
+            WM_LBUTTONDBLCLK => {
+                self.suppress_release = true;
+                Some(ClickAction::OpenMain)
+            }
+            WM_LBUTTONUP if !std::mem::take(&mut self.suppress_release) => {
+                Some(ClickAction::Toggle { activate: false })
+            }
+            NIN_KEYSELECT => Some(ClickAction::Toggle { activate: true }),
+            WM_CONTEXTMENU => Some(ClickAction::ContextMenu),
+            NIN_BALLOONUSERCLICK => Some(ClickAction::OpenMain),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +171,8 @@ impl Tray {
                 return Err(io::Error::last_os_error().into());
             }
             TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+            TRAY_CLICK.set(TrayClick::new());
+            RADIOS.set(Some(RadioNotifications::new(hwnd)));
             let mut tray = Self {
                 hwnd,
                 icon_handle: ptr::null_mut(),
@@ -145,12 +196,21 @@ impl Tray {
     }
 
     pub(crate) fn restore(&mut self) {
+        TRAY_CLICK.set(TrayClick::new());
         self.visible = false;
         if let Some(last) = self.last {
             self.update(last.connected, last.battery, last.noise);
         } else {
             self.update(false, None, None);
         }
+    }
+
+    pub(crate) fn refresh_radios(&self) {
+        RADIOS.with_borrow_mut(|radios| {
+            if let Some(radios) = radios {
+                radios.refresh(self.hwnd);
+            }
+        });
     }
 
     pub(crate) fn refresh_appearance(&mut self) {
@@ -322,6 +382,7 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        drop(RADIOS.take());
         let _ = self.watch_outside_clicks(false);
         self.unregister_shortcuts();
         unsafe {
@@ -400,15 +461,42 @@ unsafe extern "system" fn window_proc(
             TrayEvent::Noise(mode)
         }
         OPEN_MESSAGE => TrayEvent::OpenMain,
-        TRAY_MESSAGE if (lparam as u32 & 0xffff) == NIN_BALLOONUSERCLICK => TrayEvent::OpenMain,
-        TRAY_MESSAGE if matches!(lparam as u32 & 0xffff, NIN_KEYSELECT | WM_LBUTTONUP) => {
-            TrayEvent::Toggle {
-                activate: (lparam as u32 & 0xffff) == NIN_KEYSELECT,
-                anchor: anchor(icon_rect(hwnd)),
+        TRAY_MESSAGE => {
+            if (lparam as u32 >> 16) != TRAY_ICON_ID {
+                return 0;
+            }
+            let mut click = TRAY_CLICK.get();
+            let action = click.on_message(lparam as u32 & 0xffff);
+            TRAY_CLICK.set(click);
+            match action {
+                Some(ClickAction::Toggle { activate }) => TrayEvent::Toggle {
+                    activate,
+                    anchor: anchor(icon_rect(hwnd)),
+                },
+                Some(ClickAction::OpenMain) => TrayEvent::OpenMain,
+                Some(ClickAction::ContextMenu) => TrayEvent::ContextMenu(anchor(icon_rect(hwnd))),
+                None => return 0,
             }
         }
-        TRAY_MESSAGE if (lparam as u32 & 0xffff) == WM_CONTEXTMENU => {
-            TrayEvent::ContextMenu(anchor(icon_rect(hwnd)))
+        WM_DEVICECHANGE
+            if matches!(
+                wparam as u32,
+                DBT_CUSTOMEVENT
+                    | DBT_DEVICEARRIVAL
+                    | DBT_DEVICEQUERYREMOVE
+                    | DBT_DEVICEQUERYREMOVEFAILED
+                    | DBT_DEVICEREMOVEPENDING
+                    | DBT_DEVICEREMOVECOMPLETE
+            ) =>
+        {
+            let event = RADIOS.with(|radios| {
+                let mut radios = radios.try_borrow_mut().ok()?;
+                unsafe { radios.as_mut()?.on_device_change(wparam as u32, lparam) }
+            });
+            if let Some(event) = event {
+                crate::app::tray_event(TrayEvent::Bluetooth(event));
+            }
+            return 1;
         }
         WM_CLOSE => TrayEvent::Quit,
         WM_DISPLAYCHANGE => TrayEvent::LayoutChanged,
@@ -428,7 +516,7 @@ unsafe extern "system" fn window_proc(
 
     if matches!(
         event,
-        TrayEvent::Toggle { activate: true, .. } | TrayEvent::ContextMenu(_)
+        TrayEvent::Toggle { activate: true, .. } | TrayEvent::ContextMenu(_) | TrayEvent::OpenMain
     ) {
         let mut foreground_process = 0u32;
         unsafe {
@@ -551,6 +639,48 @@ fn is_theme_setting_change(lparam: LPARAM) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_click_swallows_its_trailing_release() {
+        let mut click = TrayClick::new();
+        assert_eq!(click.on_message(WM_LBUTTONDOWN), None);
+        assert_eq!(
+            click.on_message(WM_LBUTTONUP),
+            Some(ClickAction::Toggle { activate: false })
+        );
+        assert_eq!(
+            click.on_message(WM_LBUTTONDBLCLK),
+            Some(ClickAction::OpenMain)
+        );
+        assert_eq!(click.on_message(NIN_SELECT), None);
+        assert_eq!(click.on_message(WM_LBUTTONUP), None);
+        assert_eq!(click.on_message(WM_LBUTTONDOWN), None);
+        assert_eq!(
+            click.on_message(WM_LBUTTONUP),
+            Some(ClickAction::Toggle { activate: false })
+        );
+    }
+
+    #[test]
+    fn keyboard_and_context_keep_their_own_actions() {
+        let mut click = TrayClick::new();
+        click.on_message(WM_LBUTTONDBLCLK);
+        assert_eq!(
+            click.on_message(NIN_KEYSELECT),
+            Some(ClickAction::Toggle { activate: true })
+        );
+        assert_eq!(
+            click.on_message(WM_CONTEXTMENU),
+            Some(ClickAction::ContextMenu)
+        );
+        assert_eq!(click.on_message(WM_LBUTTONUP), None);
+        click.on_message(WM_LBUTTONDBLCLK);
+        click.on_message(WM_LBUTTONDOWN);
+        assert_eq!(
+            click.on_message(WM_LBUTTONUP),
+            Some(ClickAction::Toggle { activate: false })
+        );
+    }
 
     #[test]
     fn parses_shortcuts_and_rejects_invalid_strings() {
